@@ -1,0 +1,62 @@
+deployment_mode: cloud
+parser:
+  provider: local_docling
+  docling_device: cpu
+  docling_num_threads: 4
+  docling_batch_size: 2
+  docling_page_chunk_size: 20
+  docling_do_ocr: false
+  docling_do_table_structure: true
+  libreoffice_bin: auto
+  max_online_upload_pages: 0
+models:
+  llm_chat:
+    provider: ollama_cloud
+    base_url: https://ollama.com/v1
+    api_key_env: OLLAMA_API_KEY
+    model: deepseek-v4.1-flash
+    reasoning_effort: none
+    timeout_sec: 60
+    max_concurrency: 5
+  llm_fast:
+    provider: ollama_cloud
+    base_url: https://ollama.com/v1
+    api_key_env: OLLAMA_API_KEY
+    model: glm-5.3-flash
+    reasoning_effort: none
+    timeout_sec: 60
+    max_concurrency: 5
+  vlm_triage:
+    provider: ollama_cloud
+    base_url: https://ollama.com/v1
+    api_key_env: OLLAMA_API_KEY
+    model: glm-5.3-flash
+    reasoning_effort: none
+    timeout_sec: 60
+    max_concurrency: 5
+  vlm_hd:
+    provider: openrouter
+    base_url: https://openrouter.ai/api/v1
+    api_key_env: OPENROUTER_API_KEY
+    model: qwen/qwen4-35b-a3b
+    reasoning_effort: none
+    timeout_sec: 60
+    max_concurrency: 5
+  embedding:
+    provider: openrouter
+    base_url: https://openrouter.ai/api/v1
+    api_key_env: OPENROUTER_API_KEY
+    model: baai/bge-m3
+    dimensions: 1024
+    batch_size: 64
+    timeout_sec: 60
+    max_concurrency: 5
+  rerank:
+    provider: openrouter
+    base_url: https://openrouter.ai/api/v1/rerank
+    api_key_env: OPENROUTER_API_KEY
+    model: cohere/rerank-v3.5
+    top_k: 8
+    reject_threshold: 0.35
+    timeout_sec: 60
+    max_concurrency: 5

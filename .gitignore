@@ -1,0 +1,42 @@
+# Python & virtualenvs
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Private deployment config with real instance endpoints
+config/models.autodl.yaml
+
+# Private corpus, eval datasets, rendered images & audio assets
+data/
+storage/
+*.pdf
+*.pptx
+*.ppt
+*.docx
+*.doc
+*.mp3
+*.wav
+
+# Local DB & cache volumes
+pgdata/
+redis_data/
+
+# Node / Vue frontend
+node_modules/
+dist/
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

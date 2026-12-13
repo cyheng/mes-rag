@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MES-RAG 调试工作台 (Stage 1A)</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; background: #0f172a; color: #e2e8f0; height: 100vh; display: flex; flex-direction: column; }
+    header { padding: 12px 20px; background: #1e293b; border-bottom: 1px solid #334155; display: flex; justify-content: space-between; align-items: center; }
+    header h1 { font-size: 16px; font-weight: 600; color: #38bdf8; }
+    header .meta { font-size: 12px; color: #94a3b8; }
+    main { flex: 1; display: grid; grid-template-columns: 280px 1fr 420px; overflow: hidden; }
+    .pane { border-right: 1px solid #334155; display: flex; flex-direction: column; overflow: hidden; }
+    .pane:last-child { border-right: none; }
+    .pane-title { padding: 10px 14px; font-size: 13px; font-weight: 600; background: #1e293b; border-bottom: 1px solid #334155; color: #cbd5e1; display: flex; justify-content: space-between; align-items: center; }
+    .pane-body { flex: 1; overflow-y: auto; padding: 12px; }
+    .doc-item { padding: 10px; border: 1px solid #334155; border-radius: 8px; margin-bottom: 8px; background: #1e293b; font-size: 12px; cursor: pointer; }
+    .doc-item label { display: flex; gap: 8px; align-items: flex-start; cursor: pointer; }
+    .doc-meta { color: #94a3b8; font-size: 11px; margin-top: 4px; padding-left: 20px; }
+    .chat-box { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 14px; }
+    .msg { padding: 12px 14px; border-radius: 10px; max-width: 92%; line-height: 1.6; font-size: 14px; white-space: pre-wrap; }
+    .msg.user { background: #0284c7; color: #fff; align-self: flex-end; }
+    .msg.assistant { background: #1e293b; border: 1px solid #334155; align-self: flex-start; }
+    .msg.rejected { border-color: #f59e0b; background: #292012; }
+    .cite-pills { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+    .cite-pill { font-size: 11px; padding: 3px 8px; border-radius: 999px; background: #0f172a; border: 1px solid #38bdf8; color: #38bdf8; cursor: pointer; }
+    .cite-pill:hover { background: #38bdf8; color: #0f172a; }
+    details.diag { margin-top: 10px; font-size: 11px; color: #94a3b8; background: #0f172a; padding: 8px; border-radius: 6px; border: 1px solid #334155; }
+    details.diag summary { cursor: pointer; color: #cbd5e1; font-weight: 600; }
+    .input-bar { padding: 12px; background: #1e293b; border-top: 1px solid #334155; display: flex; gap: 8px; align-items: center; }
+    .input-bar input[type="text"] { flex: 1; padding: 10px 12px; border-radius: 8px; border: 1px solid #475569; background: #0f172a; color: #f8fafc; font-size: 14px; }
+    .input-bar select, .input-bar button { padding: 9px 12px; border-radius: 8px; border: 1px solid #475569; background: #0f172a; color: #e2e8f0; font-size: 12px; cursor: pointer; }
+    .input-bar button { background: #0284c7; border-color: #0284c7; color: #fff; font-weight: 600; }
+    .input-bar button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .source-card { background: #1e293b; border: 1px solid #334155; border-radius: 8px; padding: 12px; margin-bottom: 12px; }
+    .source-header { font-size: 12px; font-weight: 600; color: #38bdf8; margin-bottom: 6px; }
+    .source-text { font-size: 12px; line-height: 1.6; white-space: pre-wrap; color: #cbd5e1; background: #0f172a; padding: 10px; border-radius: 6px; max-height: 360px; overflow-y: auto; }
+    .source-img { width: 100%; border-radius: 6px; margin-top: 10px; border: 1px solid #475569; cursor: zoom-in; }
+    .empty-hint { color: #64748b; font-size: 13px; text-align: center; margin-top: 40px; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>MES-RAG 多模态知识库调试工作台（Stage 1A）</h1>
+    <div class="meta" id="healthMeta">正在连接后端...</div>
+  </header>
+  <main>
+    <section class="pane">
+      <div class="pane-title">
+        <span>已入库文档范围</span>
+        <button onclick="loadDocs()" style="background:none;border:none;color:#38bdf8;cursor:pointer;font-size:12px;">刷新</button>
+      </div>
+      <div class="pane-body" id="docList"></div>
+    </section>
+
+    <section class="pane">
+      <div class="pane-title">
+        <span>强溯源混合检索问答</span>
+        <span style="font-size:11px;color:#94a3b8;">点击角标在右侧查看原文/表格/原图</span>
+      </div>
+      <div class="chat-box" id="chatBox">
+        <div class="empty-hint">勾选左侧文档（默认全库），输入 MES 技术问题开始查证。</div>
+      </div>
+      <div class="input-bar">
+        <select id="modeSelect">
+          <option value="hybrid">混合检索 + Rerank</option>
+          <option value="hybrid_norr">混合检索（无 Rerank）</option>
+          <option value="vector">纯向量</option>
+          <option value="bm25">纯 BM25</option>
+        </select>
+        <input type="text" id="qInput" placeholder="例如：纯化水机 PLC 型号和 IP 是多少？" onkeydown="if(event.key==='Enter') sendQuestion()" />
+        <button id="sendBtn" onclick="sendQuestion()">发送</button>
+      </div>
+    </section>
+
+    <section class="pane">
+      <div class="pane-title"><span>原文切片与原图核验</span></div>
+      <div class="pane-body" id="sourcePane">
+        <div class="empty-hint">点击问答中的引用角标，在此同屏对照原文、表格或渲染原图。</div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const history = [];
+
+    async function init() {
+      try {
+        const r = await fetch('/health');
+        const d = await r.json();
+        document.getElementById('healthMeta').textContent =
+          `模式: ${d.deployment_mode} | Rerank: ${d.rerank_model} | 拒答阈值: ${d.reject_threshold}`;
+      } catch (e) {
+        document.getElementById('healthMeta').textContent = '后端连接失败';
+      }
+      await loadDocs();
+    }
+
+    async function loadDocs() {
+      const r = await fetch('/api/documents');
+      const d = await r.json();
+      const box = document.getElementById('docList');
+      if (!d.documents.length) {
+        box.innerHTML = '<div class="empty-hint">暂无已入库文档</div>';
+        return;
+      }
+      box.innerHTML = d.documents.map(doc => `
+        <div class="doc-item">
+          <label>
+            <input type="checkbox" class="doc-cb" value="${doc.id}" checked />
+            <span>${doc.file_name}</span>
+          </label>
+          <div class="doc-meta">${doc.category} · ${doc.page_count}页 · ${doc.chunk_count}切片 · VLM ${doc.vlm_pages_used}页 · ${doc.status}
+            <a href="#" onclick="loadPreview('${doc.id}', '${doc.file_name.replace(/'/g, '')}'); return false;" style="color:#38bdf8;margin-left:6px;">[AI速览]</a>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    async function loadPreview(docId, docName) {
+      const pane = document.getElementById('sourcePane');
+      pane.innerHTML = `<div class="empty-hint">正在生成/读取《${docName}》的 AI 摘要预览...</div>`;
+      try {
+        const r = await fetch('/api/documents/' + docId + '/preview');
+        const d = await r.json();
+        const p = d.preview || {};
+        const terms = (p.terms || []).map(t => `<span class="cite-pill">${t}</span>`).join(' ');
+        const qs = (p.suggested_questions || []).map(q =>
+          `<div style="margin-top:6px;"><a href="#" onclick="askSuggested('${q.replace(/'/g, '')}'); return false;" style="color:#38bdf8;font-size:12px;">→ ${q}</a></div>`
+        ).join('');
+        pane.innerHTML = `
+          <div class="source-card">
+            <div class="source-header">AI 文档速览：${docName} ${d.cached ? '(缓存)' : '(新生成)'}</div>
+            <div class="source-text">${p.summary || '暂无摘要'}</div>
+            <div style="margin-top:10px;">${terms}</div>
+            <div style="margin-top:12px;font-size:12px;color:#94a3b8;font-weight:600;">推荐提问（点击直接提问）：</div>
+            ${qs}
+          </div>
+        `;
+      } catch (e) {
+        pane.innerHTML = `<div class="empty-hint">加载摘要失败：${e.message}</div>`;
+      }
+    }
+
+    function askSuggested(q) {
+      document.getElementById('qInput').value = q;
+      sendQuestion();
+    }
+
+    function showCitation(cite) {
+      const pane = document.getElementById('sourcePane');
+      let imgsHtml = '';
+      if (cite.image_url) {
+        imgsHtml += `<img class="source-img" src="${cite.image_url}" onclick="window.open('${cite.image_url}','_blank')" title="点击新窗口查看大图" />`;
+      }
+      if (cite.related_images && cite.related_images.length) {
+        imgsHtml += '<div style="margin-top:10px;font-size:12px;color:#94a3b8;">同标题关联页截图：</div>' +
+          cite.related_images.map(im =>
+            `<div style="margin-top:6px;font-size:11px;color:#cbd5e1;">Slide/P${im.page_no}: ${im.page_title}</div>
+             <img class="source-img" src="${im.image_url}" onclick="window.open('${im.image_url}','_blank')" />`
+          ).join('');
+      }
+      pane.innerHTML = `
+        <div class="source-card">
+          <div class="source-header">[${cite.ref_no}] ${cite.doc_name} · ${cite.locator_label} (${cite.chunk_type})</div>
+          <div style="font-size:11px;color:#94a3b8;margin-bottom:8px;">章节路径：${cite.section_path || '-'} | Rerank分数：${cite.rerank_score ?? '-'}</div>
+          <div class="source-text"></div>
+          ${imgsHtml}
+        </div>
+      `;
+      pane.querySelector('.source-text').textContent = cite.snippet;
+    }
+
+    async function sendQuestion() {
+      const input = document.getElementById('qInput');
+      const btn = document.getElementById('sendBtn');
+      const q = input.value.trim();
+      if (!q) return;
+
+      const chatBox = document.getElementById('chatBox');
+      if (chatBox.querySelector('.empty-hint')) chatBox.innerHTML = '';
+
+      const uDiv = document.createElement('div');
+      uDiv.className = 'msg user';
+      uDiv.textContent = q;
+      chatBox.appendChild(uDiv);
+      input.value = '';
+      btn.disabled = true;
+
+      const aDiv = document.createElement('div');
+      aDiv.className = 'msg assistant';
+      aDiv.textContent = '正在混合检索与精排...';
+      chatBox.appendChild(aDiv);
+      chatBox.scrollTop = chatBox.scrollHeight;
+
+      const checkedIds = [...document.querySelectorAll('.doc-cb:checked')].map(cb => cb.value);
+      const modeVal = document.getElementById('modeSelect').value;
+      const retrieval_mode = modeVal === 'hybrid_norr' ? 'hybrid' : modeVal;
+      const use_rerank = modeVal === 'hybrid';
+
+      try {
+        const r = await fetch('/api/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ question: q, history, doc_ids: checkedIds, retrieval_mode, use_rerank })
+        });
+        const data = await r.json();
+        aDiv.textContent = data.answer;
+        if (data.rejected) aDiv.classList.add('rejected');
+
+        if (data.citations && data.citations.length) {
+          const pills = document.createElement('div');
+          pills.className = 'cite-pills';
+          data.citations.forEach(c => {
+            const p = document.createElement('span');
+            p.className = 'cite-pill';
+            p.textContent = `[${c.ref_no}] ${c.doc_name.slice(0, 14)} ${c.locator_label}${c.image_url ? ' 🖼' : ''}`;
+            p.onclick = () => showCitation(c);
+            pills.appendChild(p);
+          });
+          aDiv.appendChild(pills);
+          showCitation(data.citations[0]);
+        }
+
+        const det = document.createElement('details');
+        det.className = 'diag';
+        det.innerHTML = `<summary>检索诊断（总耗时 ${data.diagnostics.total_ms}ms | Top1=${data.diagnostics.top1_score?.toFixed?.(4) ?? '-'} | 拒答=${data.rejected ? data.reject_stage : '否'}）</summary><pre style="margin-top:6px;overflow-x:auto;"></pre>`;
+        det.querySelector('pre').textContent = JSON.stringify({
+          rewritten_query: data.rewritten_query,
+          embed_ms: data.diagnostics.embed_ms,
+          db_ms: data.diagnostics.db_ms,
+          rerank_ms: data.diagnostics.rerank_ms,
+          llm_ms: data.diagnostics.llm_ms,
+          code_tokens_query: data.diagnostics.code_tokens_query,
+          selected: data.diagnostics.selected
+        }, null, 2);
+        aDiv.appendChild(det);
+
+        history.push({ role: 'user', content: q }, { role: 'assistant', content: data.answer });
+      } catch (e) {
+        aDiv.textContent = '请求失败：' + e.message;
+      } finally {
+        btn.disabled = false;
+        chatBox.scrollTop = chatBox.scrollHeight;
+      }
+    }
+
+    init();
+  </script>
+</body>
+</html>

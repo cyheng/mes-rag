@@ -1,0 +1,139 @@
+services:
+  paradedb:
+    image: paradedb/paradedb:latest-pg16
+    container_name: mes-rag-paradedb
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-mesrag}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-mesrag_dev_pass}
+      POSTGRES_DB: ${POSTGRES_DB:-mesrag}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - paradedb_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-mesrag} -d ${POSTGRES_DB:-mesrag}"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  redis:
+    image: redis:7
+    container_name: mes-rag-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # Full containerized stack (start via: docker compose --profile app up -d --build)
+  db-init:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    profiles: ["app"]
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-mesrag}:${POSTGRES_PASSWORD:-mesrag_dev_pass}@paradedb:5432/${POSTGRES_DB:-mesrag}
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      paradedb:
+        condition: service_healthy
+    command: ["python", "scripts/init_db.py"]
+    restart: "no"
+
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: mes-rag-backend
+    profiles: ["app"]
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-mesrag}:${POSTGRES_PASSWORD:-mesrag_dev_pass}@paradedb:5432/${POSTGRES_DB:-mesrag}
+      REDIS_URL: redis://redis:6379/0
+      ARQ_DISPATCH_MODE: ${ARQ_DISPATCH_MODE:-auto}
+      HF_HUB_OFFLINE: ${HF_HUB_OFFLINE:-0}
+    ports:
+      - "${APP_PORT:-8000}:8000"
+    volumes:
+      - ./storage:/app/storage
+      - ./config/models.yaml:/app/config/models.yaml
+      - hf_cache:/cache/hf
+    depends_on:
+      paradedb:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      db-init:
+        condition: service_completed_successfully
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  parse-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: mes-rag-parse-worker
+    profiles: ["app"]
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-mesrag}:${POSTGRES_PASSWORD:-mesrag_dev_pass}@paradedb:5432/${POSTGRES_DB:-mesrag}
+      REDIS_URL: redis://redis:6379/0
+      HF_HUB_OFFLINE: ${HF_HUB_OFFLINE:-0}
+    volumes:
+      - ./storage:/app/storage
+      - ./config/models.yaml:/app/config/models.yaml
+      - hf_cache:/cache/hf
+    depends_on:
+      paradedb:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      db-init:
+        condition: service_completed_successfully
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    command: ["arq", "app.workers.parse_worker.WorkerSettings"]
+
+  ai-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: mes-rag-ai-worker
+    profiles: ["app"]
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-mesrag}:${POSTGRES_PASSWORD:-mesrag_dev_pass}@paradedb:5432/${POSTGRES_DB:-mesrag}
+      REDIS_URL: redis://redis:6379/0
+    volumes:
+      - ./storage:/app/storage
+      - ./config/models.yaml:/app/config/models.yaml
+    depends_on:
+      paradedb:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      db-init:
+        condition: service_completed_successfully
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    command: ["arq", "app.workers.ai_worker.WorkerSettings"]
+
+volumes:
+  paradedb_data:
+  redis_data:
+  hf_cache:

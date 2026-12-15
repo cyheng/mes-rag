@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any
 
 import psycopg
@@ -12,6 +14,108 @@ from app.core.db import db_connection, run_db
 from app.gateway.model_gateway import ModelGateway
 from app.ingestion.postprocess import extract_code_tokens
 from app.rag.models import RetrievedChunk, ScopeFilter
+
+ROUTED_DOC_BOOST = 1.35
+
+
+@dataclass(frozen=True)
+class RankedRow:
+    """Single recall hit tagged with its source group and 1-based local rank."""
+
+    source: str
+    local_rank: int
+    row: tuple[Any, ...]
+
+
+def tag_ranked_rows(source: str, rows: Sequence[tuple[Any, ...]]) -> list[RankedRow]:
+    """Attach source group and 1-based local rank to a single recall group's rows.
+
+    Duplicate chunk IDs within the same group are skipped without consuming a rank slot.
+    """
+    tagged: list[RankedRow] = []
+    seen_in_group: set[int] = set()
+    local_rank = 0
+    for row in rows:
+        cid = int(row[0])
+        if cid in seen_in_group:
+            continue
+        seen_in_group.add(cid)
+        local_rank += 1
+        tagged.append(RankedRow(source=source, local_rank=local_rank, row=row))
+    return tagged
+
+
+def fuse_rrf_candidates(
+    bm25_candidates: Sequence[RankedRow],
+    vec_candidates: Sequence[RankedRow],
+    *,
+    routed_doc_ids: Sequence[str] = (),
+    top_k: int = 20,
+    rrf_k: int = 60,
+    routed_boost: float = ROUTED_DOC_BOOST,
+) -> tuple[list[RetrievedChunk], int, int]:
+    """Fuse multi-group BM25 and vector recall hits using per-group local ranks.
+
+    Within each retrieval channel (BM25 / vector), a chunk appearing in multiple
+    recall groups contributes to RRF only once using its best (minimum) local rank.
+    Returns ``(fused_chunks[:top_k], unique_bm25_hits, unique_vector_hits)``.
+    """
+    routed_set = set(routed_doc_ids)
+    merged: dict[int, RetrievedChunk] = {}
+
+    def _ensure(row: tuple[Any, ...]) -> RetrievedChunk:
+        cid = int(row[0])
+        if cid not in merged:
+            merged[cid] = RetrievedChunk(
+                chunk_id=cid,
+                doc_id=row[1],
+                doc_name=row[2],
+                category=row[3],
+                chunk_type=row[4],
+                content=row[5],
+                section_path=row[6],
+                locator_label=row[7],
+                page_numbers=list(row[8] or []),
+                primary_page_no=row[9],
+                group_id=row[10],
+                image_rel_path=row[11],
+            )
+        return merged[cid]
+
+    best_bm25_rank: dict[int, int] = {}
+    for cand in bm25_candidates:
+        if cand.local_rank < 1:
+            raise ValueError(f"local_rank must be >= 1, got {cand.local_rank}")
+        cid = int(cand.row[0])
+        ch = _ensure(cand.row)
+        ch.bm25_score = max(ch.bm25_score, float(cand.row[12] or 0.0))
+        prev = best_bm25_rank.get(cid)
+        if prev is None or cand.local_rank < prev:
+            best_bm25_rank[cid] = cand.local_rank
+
+    for cid, rank in best_bm25_rank.items():
+        ch = merged[cid]
+        boost = routed_boost if ch.doc_id in routed_set else 1.0
+        ch.rrf_score += boost / (rrf_k + rank)
+
+    best_vec_rank: dict[int, int] = {}
+    for cand in vec_candidates:
+        if cand.local_rank < 1:
+            raise ValueError(f"local_rank must be >= 1, got {cand.local_rank}")
+        cid = int(cand.row[0])
+        ch = _ensure(cand.row)
+        ch.vector_score = max(ch.vector_score, float(cand.row[12] or 0.0))
+        prev = best_vec_rank.get(cid)
+        if prev is None or cand.local_rank < prev:
+            best_vec_rank[cid] = cand.local_rank
+
+    for cid, rank in best_vec_rank.items():
+        ch = merged[cid]
+        boost = routed_boost if ch.doc_id in routed_set else 1.0
+        ch.rrf_score += boost / (rrf_k + rank)
+
+    results = sorted(merged.values(), key=lambda c: c.rrf_score, reverse=True)[:top_k]
+    return results, len(best_bm25_rank), len(best_vec_rank)
 
 
 class HybridRetriever:
@@ -152,9 +256,9 @@ class HybridRetriever:
         include_archived = bool(scope and scope.include_archived)
         t_db = time.perf_counter()
 
-        def _query_db() -> tuple[list[tuple], list[tuple], list[str], bool]:
-            b_all: list[tuple] = []
-            v_all: list[tuple] = []
+        def _query_db() -> tuple[list[RankedRow], list[RankedRow], list[str], bool]:
+            b_all: list[RankedRow] = []
+            v_all: list[RankedRow] = []
             routed: list[str] = []
 
             with db_connection(self.settings.psycopg_dsn) as conn:
@@ -237,77 +341,42 @@ class HybridRetriever:
                     per_doc_k = max(8, top_k // len(routed) + 4)
                     for rdid in routed:
                         br, vr = _run_queries([rdid], per_doc_k)
-                        b_all.extend(br)
-                        v_all.extend(vr)
+                        source = f"routed:{rdid}"
+                        b_all.extend(tag_ranked_rows(source, br))
+                        v_all.extend(tag_ranked_rows(source, vr))
                     # Also mix a small global fallback in case user asked an unmentioned doc
                     br_g, vr_g = _run_queries(allowed_docs, max(6, top_k // 3))
-                    b_all.extend(br_g)
-                    v_all.extend(vr_g)
+                    b_all.extend(tag_ranked_rows("global_fallback", br_g))
+                    v_all.extend(tag_ranked_rows("global_fallback", vr_g))
                 else:
-                    b_all, v_all = _run_queries(allowed_docs, top_k)
+                    br, vr = _run_queries(allowed_docs, top_k)
+                    b_all.extend(tag_ranked_rows("global", br))
+                    v_all.extend(tag_ranked_rows("global", vr))
 
             return b_all, v_all, routed, False
 
-        bm25_rows, vec_rows, routed_doc_ids, empty_scope = await run_db(_query_db)
+        bm25_candidates, vec_candidates, routed_doc_ids, empty_scope = await run_db(_query_db)
         if empty_scope:
             return [], {"embed_ms": embed_ms, "db_ms": 0, "bm25_hits": 0, "vector_hits": 0}
 
         db_ms = int((time.perf_counter() - t_db) * 1000)
 
-        # 3. Reciprocal Rank Fusion (RRF) with mild boost for filename-routed docs
-        routed_set = set(routed_doc_ids)
-        merged: dict[int, RetrievedChunk] = {}
-
-        def _ensure(row: tuple) -> RetrievedChunk:
-            cid = int(row[0])
-            if cid not in merged:
-                merged[cid] = RetrievedChunk(
-                    chunk_id=cid,
-                    doc_id=row[1],
-                    doc_name=row[2],
-                    category=row[3],
-                    chunk_type=row[4],
-                    content=row[5],
-                    section_path=row[6],
-                    locator_label=row[7],
-                    page_numbers=list(row[8] or []),
-                    primary_page_no=row[9],
-                    group_id=row[10],
-                    image_rel_path=row[11],
-                )
-            return merged[cid]
-
-        seen_bm25: set[int] = set()
-        for rank, row in enumerate(bm25_rows, start=1):
-            cid = int(row[0])
-            if cid in seen_bm25:
-                continue
-            seen_bm25.add(cid)
-            ch = _ensure(row)
-            ch.bm25_score = max(ch.bm25_score, float(row[12] or 0.0))
-            boost = 1.35 if ch.doc_id in routed_set else 1.0
-            ch.rrf_score += boost / (rrf_k + rank)
-
-        seen_vec: set[int] = set()
-        for rank, row in enumerate(vec_rows, start=1):
-            cid = int(row[0])
-            if cid in seen_vec:
-                continue
-            seen_vec.add(cid)
-            ch = _ensure(row)
-            ch.vector_score = max(ch.vector_score, float(row[12] or 0.0))
-            boost = 1.35 if ch.doc_id in routed_set else 1.0
-            ch.rrf_score += boost / (rrf_k + rank)
-
-        results = sorted(merged.values(), key=lambda c: c.rrf_score, reverse=True)[:top_k]
+        # 3. Reciprocal Rank Fusion (RRF) using per-group local ranks + mild boost for filename-routed docs
+        results, bm25_hits, vec_hits = fuse_rrf_candidates(
+            bm25_candidates,
+            vec_candidates,
+            routed_doc_ids=routed_doc_ids,
+            top_k=top_k,
+            rrf_k=rrf_k,
+        )
         total_ms = int((time.perf_counter() - t0) * 1000)
         stats = {
             "mode": mode,
             "embed_ms": embed_ms,
             "db_ms": db_ms,
             "retrieve_total_ms": total_ms,
-            "bm25_hits": len(seen_bm25),
-            "vector_hits": len(seen_vec),
+            "bm25_hits": bm25_hits,
+            "vector_hits": vec_hits,
             "fused_count": len(results),
             "routed_docs_count": len(routed_doc_ids),
             "code_tokens_query": code_q,

@@ -498,7 +498,9 @@ async function handleSendQuestion(question: string) {
     },
     {
       onStatus(d) {
-        statusHint.value = d.stage === 'rewriting' ? '正在改写问题...' : '正在检索文档...'
+        if (d.stage === 'rewriting') statusHint.value = '正在改写问题...'
+        else if (d.stage === 'verifying') statusHint.value = '正在核对原文证据...'
+        else statusHint.value = '正在检索文档...'
       },
       onMeta(d) {
         statusHint.value = ''
@@ -515,6 +517,7 @@ async function handleSendQuestion(question: string) {
         reactiveRef.content = d.answer || reactiveRef.content
         reactiveRef.rejected = d.rejected
         reactiveRef.reject_stage = d.reject_stage
+        if (Array.isArray(d.citations)) reactiveRef.citations = d.citations
         reactiveRef.diagnostics = d.diagnostics
         sending.value = false
         statusHint.value = ''

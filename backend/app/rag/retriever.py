@@ -13,6 +13,7 @@ from app.core.config import AppSettings, get_settings
 from app.core.db import db_connection, run_db
 from app.gateway.model_gateway import ModelGateway
 from app.ingestion.postprocess import extract_code_tokens
+from app.rag.grounding import ScopeDocMeta
 from app.rag.models import RetrievedChunk, ScopeFilter
 
 ROUTED_DOC_BOOST = 1.35
@@ -413,3 +414,37 @@ class HybridRetriever:
         if not any(c.group_id for c in chunks):
             return
         await run_db(self.attach_related_group_images, chunks)
+
+    def fetch_scope_doc_metas(self, scope: ScopeFilter | None) -> list[ScopeDocMeta]:
+        """Fetch lightweight metadata (file_name, category, rel_path) of active ready docs in scope."""
+        include_archived = bool(scope and scope.include_archived)
+        active_clause = "" if include_archived else " AND d.is_active = TRUE"
+        with db_connection(self.settings.psycopg_dsn) as conn:
+            allowed_docs = self._resolve_doc_ids(conn, scope)
+            if allowed_docs is not None and len(allowed_docs) == 0:
+                return []
+            with conn.cursor() as cur:
+                if allowed_docs is not None:
+                    cur.execute(
+                        f"""
+                        SELECT d.id::text, d.file_name, COALESCE(d.category, ''), COALESCE(d.rel_path, '')
+                        FROM documents d
+                        WHERE d.status = 'ready' AND d.id = ANY(%s::uuid[]){active_clause};
+                        """,
+                        (allowed_docs,),
+                    )
+                else:
+                    cur.execute(
+                        f"""
+                        SELECT d.id::text, d.file_name, COALESCE(d.category, ''), COALESCE(d.rel_path, '')
+                        FROM documents d
+                        WHERE d.status = 'ready'{active_clause};
+                        """
+                    )
+                return [
+                    ScopeDocMeta(doc_id=r[0], file_name=r[1], category=r[2], rel_path=r[3])
+                    for r in cur.fetchall()
+                ]
+
+    async def fetch_scope_doc_metas_async(self, scope: ScopeFilter | None) -> list[ScopeDocMeta]:
+        return await run_db(self.fetch_scope_doc_metas, scope)

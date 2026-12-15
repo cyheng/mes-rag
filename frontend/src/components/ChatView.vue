@@ -162,7 +162,31 @@ function renderAnswer(m: ChatMessage): string {
 }
 
 function getDisplayCitations(m: ChatMessage): CitationItem[] {
+  if (isApproximateRef(m)) return (m.citations || []).slice(0, 3)
   return getReferencedCitations(m.content || '', m.citations || [])
+}
+
+function isApproximateRef(m: ChatMessage): boolean {
+  return m.diagnostics?.citation_mode === 'approximate_reference' || Boolean(m.rejected && m.citations?.length)
+}
+
+function getSoftAlerts(m: ChatMessage): Array<{ code: string; dimension: string; level: string; message: string }> {
+  const arr = m.diagnostics?.soft_alerts
+  return Array.isArray(arr) ? arr : []
+}
+
+function getGrounding(m: ChatMessage): any | null {
+  return m.diagnostics?.grounding || null
+}
+
+function openEvidenceSource(item: any, m: ChatMessage, msgIdx: number) {
+  const cites = m.citations || []
+  const matched =
+    cites.find((c) => item.chunk_id != null && c.chunk_id === item.chunk_id) ||
+    cites.find((c) => item.ref_no != null && c.ref_no === item.ref_no)
+  if (matched) {
+    openCitationSource(matched, msgIdx)
+  }
 }
 
 function getQuestionForMsg(msgIdx: number): string {
@@ -376,6 +400,21 @@ function onChatMdClick(ev: MouseEvent, m: ChatMessage, msgIdx: number) {
                 <span>当前资料中未检索到直接依据</span>
               </div>
 
+              <div
+                v-if="m.role === 'assistant' && (getSoftAlerts(m).length || getGrounding(m)?.summary_warnings?.length)"
+                class="soft-alert-box"
+                :class="{ warn: getSoftAlerts(m).some((a) => a.level === 'warn') || Boolean(getGrounding(m)?.has_risk) }"
+              >
+                <div class="soft-alert-head">
+                  <ShieldAlert :size="13" />
+                  <span>资料核对提示</span>
+                </div>
+                <ul class="soft-alert-list">
+                  <li v-for="(a, ai) in getSoftAlerts(m)" :key="`sa-${ai}`">{{ a.message }}</li>
+                  <li v-for="(w, wi) in getGrounding(m)?.summary_warnings || []" :key="`gw-${wi}`">{{ w }}</li>
+                </ul>
+              </div>
+
               <div v-if="m.role === 'user'" class="user-text">{{ m.content }}</div>
               <div
                 v-else
@@ -385,12 +424,14 @@ function onChatMdClick(ev: MouseEvent, m: ChatMessage, msgIdx: number) {
               ></div>
 
               <div v-if="getDisplayCitations(m).length" class="cite-row">
-                <span class="cite-lbl">参考来源：</span>
+                <span class="cite-lbl" :class="{ approx: isApproximateRef(m) }">
+                  {{ isApproximateRef(m) ? '近似参考（非直接依据，仅供对照）：' : '参考来源：' }}
+                </span>
                 <button
                   v-for="(c, cIdx) in getDisplayCitations(m)"
                   :key="c.chunk_id"
                   class="cite-pill"
-                  :class="{ active: splitPreview?.chunkId === c.chunk_id }"
+                  :class="{ active: splitPreview?.chunkId === c.chunk_id, approx: isApproximateRef(m) }"
                   :title="`${c.doc_name} (${c.locator_label})\n${c.snippet}`"
                   @click="openCitationSource(c, idx)"
                 >
@@ -398,6 +439,63 @@ function onChatMdClick(ev: MouseEvent, m: ChatMessage, msgIdx: number) {
                   <ImageIcon v-if="c.image_url || c.related_images?.length" :size="11" />
                 </button>
               </div>
+
+              <details
+                v-if="m.role === 'assistant' && !m.streaming && getGrounding(m)?.items?.length"
+                class="evidence-details"
+                :class="{ risky: getGrounding(m)?.has_risk }"
+                :open="Boolean(getGrounding(m)?.has_risk)"
+              >
+                <summary>
+                  <template v-if="getGrounding(m)?.has_risk">
+                    原文摘录核验提醒：逐字命中 {{ getGrounding(m).verified_quotes }}/{{ getGrounding(m).items.length }} 条
+                    <template v-if="getGrounding(m).entity_mismatches > 0">
+                      ，实体/条件不一致 {{ getGrounding(m).entity_mismatches }} 条
+                    </template>
+                  </template>
+                  <template v-else>
+                    原文摘录已核验（{{ getGrounding(m).verified_quotes }}/{{ getGrounding(m).items.length }} 条逐字命中）
+                  </template>
+                </summary>
+                <div class="evidence-list">
+                  <div
+                    v-for="(ev, ei) in getGrounding(m).items"
+                    :key="ei"
+                    class="evidence-card"
+                    :class="{ bad: !ev.quote_verified || !ev.entity_aligned }"
+                  >
+                    <div class="ev-top">
+                      <span class="ev-pair">
+                        <strong>问：</strong>{{ ev.question_entity || '—' }}
+                        <span class="ev-sep">↔</span>
+                        <strong>文：</strong>{{ ev.source_entity || '—' }}
+                      </span>
+                      <span class="ev-badges">
+                        <span class="ev-badge" :class="ev.entity_aligned ? 'ok' : 'warn'">
+                          {{ ev.entity_aligned ? '实体一致' : '实体不一致' }}
+                        </span>
+                        <span class="ev-badge" :class="ev.quote_verified ? 'ok' : 'warn'">
+                          {{ ev.quote_verified ? '原话逐字命中' : '未逐字命中' }}
+                        </span>
+                      </span>
+                    </div>
+                    <blockquote v-if="ev.quote" class="ev-quote">“{{ ev.quote }}”</blockquote>
+                    <div class="ev-foot">
+                      <button
+                        v-if="ev.doc_name"
+                        type="button"
+                        class="ev-src-btn"
+                        @click="openEvidenceSource(ev, m, idx)"
+                      >
+                        定位原文：{{ ev.doc_name }} {{ ev.locator_label }}
+                      </button>
+                      <span v-if="ev.mismatch_reasons?.length" class="ev-reasons">
+                        {{ ev.mismatch_reasons.join('；') }}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </details>
 
               <div v-if="m.role === 'assistant' && !m.streaming" class="msg-actions">
                 <button v-if="!m.rejected" class="btn btn-ghost btn-xs" @click="emit('clip-note', m)">
@@ -658,12 +756,53 @@ function onChatMdClick(ev: MouseEvent, m: ChatMessage, msgIdx: number) {
 
 .cite-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 12px; padding-top: 10px; border-top: 1px solid #f1f5f9; }
 .cite-lbl { font-size: 11.5px; color: var(--text-dim); }
+.cite-lbl.approx { color: #b45309; font-weight: 600; }
 .cite-pill {
   display: inline-flex; align-items: center; gap: 4px; padding: 3px 10px; border-radius: 999px;
   border: 1px solid var(--primary-border); background: var(--primary-soft); color: var(--primary);
   font-size: 11.5px; transition: all 0.15s;
 }
+.cite-pill.approx { border-color: #fcd34d; background: #fffbeb; color: #92400e; }
 .cite-pill:hover, .cite-pill.active { background: var(--primary); color: #fff; border-color: var(--primary); }
+.cite-pill.approx:hover, .cite-pill.approx.active { background: #d97706; color: #fff; border-color: #d97706; }
+
+.soft-alert-box {
+  margin-bottom: 10px; padding: 8px 11px; border-radius: 9px;
+  background: #f8fafc; border: 1px solid #cbd5e1; color: #475569; font-size: 12px;
+}
+.soft-alert-box.warn { background: #fffbeb; border-color: #fcd34d; color: #92400e; }
+.soft-alert-head { display: flex; align-items: center; gap: 5px; font-weight: 600; margin-bottom: 4px; }
+.soft-alert-list { margin: 0; padding-left: 16px; display: flex; flex-direction: column; gap: 2px; line-height: 1.5; }
+
+.evidence-details {
+  margin-top: 8px; padding: 7px 10px; border-radius: 9px;
+  background: #f8fafc; border: 1px solid var(--border); font-size: 12px; color: var(--text-muted);
+}
+.evidence-details.risky { background: #fffbeb; border-color: #fcd34d; color: #92400e; }
+.evidence-details summary { cursor: pointer; font-weight: 600; }
+.evidence-list { margin-top: 8px; display: flex; flex-direction: column; gap: 8px; }
+.evidence-card {
+  padding: 8px 10px; border-radius: 8px; background: #ffffff; border: 1px solid var(--border);
+  display: flex; flex-direction: column; gap: 5px;
+}
+.evidence-card.bad { border-color: #fbbf24; background: #fffdf5; }
+.ev-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ev-pair { font-size: 12px; color: var(--text-main); }
+.ev-sep { margin: 0 5px; color: var(--text-dim); }
+.ev-badges { display: flex; gap: 5px; flex-wrap: wrap; }
+.ev-badge { font-size: 11px; padding: 1px 7px; border-radius: 999px; font-weight: 600; }
+.ev-badge.ok { background: #ecfdf5; color: #047857; border: 1px solid #a7f3d0; }
+.ev-badge.warn { background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; }
+.ev-quote {
+  margin: 0; padding: 5px 9px; border-left: 3px solid #cbd5e1; background: #f8fafc;
+  color: var(--text-body); font-size: 12px; line-height: 1.55;
+}
+.ev-foot { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 11.5px; }
+.ev-src-btn {
+  border: none; background: transparent; color: var(--primary); padding: 0; font-size: 11.5px;
+  cursor: pointer; text-decoration: underline;
+}
+.ev-reasons { color: #b91c1c; font-weight: 500; }
 
 .msg-actions { margin-top: 8px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .trace-details { font-size: 11.5px; color: var(--text-dim); }

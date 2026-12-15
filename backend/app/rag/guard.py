@@ -22,6 +22,8 @@ REDACTED_PLACEHOLDER = "[此处原文疑似包含指令性文字，已屏蔽]"
 _RESERVED_TAGS = (
     "user_question",
     "reference_documents",
+    "retrieval_notices",
+    "evidence_check",
     "doc",
     "topic",
     "input",

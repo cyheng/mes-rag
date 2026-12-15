@@ -18,8 +18,9 @@ Vue 3 / FastAPI / ParadeDB (`pgvector` + `pg_search`) / Redis & ARQ / Docling / 
 
 MES-RAG 是一个面向制造业技术方案、设备规格书和现场规范（PDF、PPTX、DOCX、Markdown）的知识库问答工作台，重点解决工业编码搜不准、跨页长表和流程图解析丢信息、遇到近似资料容易张冠李戴的问题。所有检索基于单个 ParadeDB 实例完成，支持云端 API，也能一键切到单卡内网私有部署。
 
-<!-- 演示视频：在 GitHub 网页编辑本 README 时，将本地已录制的 doc/assets/MES-RAG-demo.mp4 拖入此处，GitHub 会自动生成内联可播放链接替换下面这行 -->
-> 演示视频文件已保存在 [doc/assets/MES-RAG-demo.mp4](doc/assets/MES-RAG-demo.mp4)（35 秒无厂家名连续录屏，包含提问流式作答、点击页码高亮 PDF 原页以及近似故障码拒答核对），在 GitHub 网页编辑器中拖入即可内联播放。
+<!-- 演示视频：35 秒连续操作录屏（流式作答、点击页码高亮 PDF 原页、近似故障码拒答核对） -->
+
+https://github.com/user-attachments/assets/d7ebe97a-09b4-4754-954c-44cad9fe980a
 
 <p align="center">
   <img src="doc/assets/capabilities.svg" alt="MES-RAG 核心能力概览" width="100%" />

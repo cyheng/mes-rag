@@ -83,7 +83,7 @@ flowchart LR
 
     D --> E{"是否有视觉候选页?\n(纯图/高密矢量/大图/形状碎片)"}
     E -->|是| F["整页渲染 PNG\nPDF: PyMuPDF\nPPTX: LibreOffice 单进程整本转临时PDF + PyMuPDF"]
-    F --> G["两段式 VLM（ai_queue 并发）\n1. 缩略图二分类（过滤实物照/装饰图）\n2. 高清图结构化提取（忽略页眉Logo）"]
+    F --> G["视觉模型解析（ai_queue 并发）\n1. 缩略图筛页（过滤实物照/装饰图）\n2. 高清图结构化提取（忽略页眉Logo）"]
     G --> H["图文切片规则\n• 纯图/形状碎片页 -> 替代模式\n• 图文混排页 -> text + visual 并存"]
     E -->|否| H
 
@@ -428,6 +428,6 @@ MES-RAG/
 
 1. 拉起 ParadeDB + Redis 并执行 `001_init_schema.sql`，确认 ParadeDB 中文分词器（`pdb.jieba`）和 `pgvector` HNSW 语法。
 2. 实现 `ModelGateway` 读取 `models.yaml`，用冒烟脚本测通 LLM、VLM、Embedding、Rerank 四个接口。
-3. 将 `iterate_items()`、5 条后处理、`code_tokens` 抽取和 VLM 两段式分流整理为 `ingestion/` 模块，导入厂商A、厂商B、厂商C 3 份样本入库。
+3. 将 `iterate_items()`、5 条后处理、`code_tokens` 抽取和 VLM 筛页与高清提取整理为 `ingestion/` 模块，导入厂商A、厂商B、厂商C 3 份样本入库。
 4. 实现 `retriever.py` 和 `engine.py`，运行 `backfill_locators.py` 回填页码、`calibrate_rerank.py` 确定 `reject_threshold`，执行 `eval_ablation.py` 得到首轮 28 题评测基线。
 5. 搭建调试前端（勾选范围、流式提问、点角标看原图和表格、展开检索诊断），验收阶段 1A。

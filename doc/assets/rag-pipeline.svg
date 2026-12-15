@@ -1,0 +1,139 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 620" width="1600" height="620" role="img" aria-label="MES-RAG 检索与核对流程">
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 8 5 L 0 9 z" fill="#64748b"/>
+    </marker>
+    <marker id="arr-b" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 8 5 L 0 9 z" fill="#2563eb"/>
+    </marker>
+    <marker id="arr-a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 8 5 L 0 9 z" fill="#d97706"/>
+    </marker>
+    <style>
+      .eyebrow { font-family: 'JetBrains Mono', SFMono-Regular, Menlo, Consolas, monospace; font-size: 13.5px; letter-spacing: 2px; fill: #2563eb; font-weight: 600; }
+      .stage { font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif; font-size: 21px; font-weight: 700; fill: #0f172a; }
+      .box-t { font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif; font-size: 17px; font-weight: 600; fill: #0f172a; }
+      .box-s { font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif; font-size: 13.5px; fill: #475569; }
+      .warn-t { font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif; font-size: 15.5px; font-weight: 600; fill: #92400e; }
+      .warn-s { font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif; font-size: 13px; fill: #b45309; }
+      .ok-t { font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif; font-size: 16px; font-weight: 600; fill: #1d4ed8; }
+      .hero-t { font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif; font-size: 17px; font-weight: 600; fill: #ffffff; }
+      .hero-s { font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif; font-size: 13.5px; fill: #dbeafe; }
+      .lbl { font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif; font-size: 12.5px; font-weight: 600; fill: #64748b; }
+    </style>
+  </defs>
+
+  <rect width="1600" height="620" fill="#ffffff"/>
+
+  <!-- Stage 1 -->
+  <rect x="28" y="28" width="332" height="564" rx="18" fill="#f8fafc" stroke="#e2e8f0" stroke-width="2"/>
+  <text x="50" y="64" class="eyebrow">STEP 01 / INPUT</text>
+  <text x="50" y="94" class="stage">提问处理</text>
+
+  <rect x="48" y="118" width="292" height="72" rx="12" fill="#2563eb"/>
+  <text x="194" y="150" text-anchor="middle" class="hero-t">用户提问</text>
+  <text x="194" y="174" text-anchor="middle" class="hero-s">可选全库、目录或指定文档</text>
+
+  <line x1="194" y1="190" x2="194" y2="216" stroke="#2563eb" stroke-width="2" marker-end="url(#arr-b)"/>
+
+  <rect x="48" y="220" width="292" height="104" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.5"/>
+  <text x="66" y="250" class="box-t">安全检查与问题改写</text>
+  <text x="66" y="276" class="box-s">1. 过滤提示词注入和无关提问</text>
+  <text x="66" y="300" class="box-s">2. 补全多轮对话里的代词</text>
+
+  <line x1="194" y1="324" x2="194" y2="356" stroke="#2563eb" stroke-width="2" marker-end="url(#arr-b)"/>
+  <text x="206" y="346" class="lbl">通过检查</text>
+
+  <rect x="48" y="360" width="292" height="92" rx="12" fill="#ffffff" stroke="#bfdbfe" stroke-width="1.6"/>
+  <text x="66" y="390" class="box-t">对比题拆分子查询</text>
+  <text x="66" y="416" class="box-s">遇到多方案对比，拆成 2 到 3 条</text>
+  <text x="66" y="438" class="box-s">独立查询并行搜索</text>
+
+  <rect x="48" y="484" width="292" height="82" rx="12" fill="#fffbeb" stroke="#fcd34d" stroke-width="1.5"/>
+  <text x="66" y="514" class="warn-t">越权或无关问题</text>
+  <text x="66" y="540" class="warn-s">直接提示，不查库也不调大模型</text>
+
+  <line x1="360" y1="406" x2="404" y2="406" stroke="#2563eb" stroke-width="2.4" marker-end="url(#arr-b)"/>
+
+  <!-- Stage 2 -->
+  <rect x="408" y="28" width="380" height="564" rx="18" fill="#f8fafc" stroke="#bfdbfe" stroke-width="2"/>
+  <text x="430" y="64" class="eyebrow">STEP 02 / SEARCH</text>
+  <text x="430" y="94" class="stage">检索与重排</text>
+
+  <rect x="428" y="118" width="340" height="122" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.5"/>
+  <text x="446" y="148" class="box-t">ParadeDB 混合检索</text>
+  <text x="446" y="174" class="box-s">全文：pdb.jieba 中文分词 + 编码列匹配</text>
+  <text x="446" y="198" class="box-s">向量：pgvector HNSW 余弦相似度</text>
+  <text x="446" y="222" class="box-s">全库搜索按文件名加权缩小范围</text>
+
+  <line x1="598" y1="240" x2="598" y2="266" stroke="#2563eb" stroke-width="2" marker-end="url(#arr-b)"/>
+
+  <rect x="428" y="270" width="340" height="86" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.5"/>
+  <text x="446" y="300" class="box-t">RRF 合并排序</text>
+  <text x="446" y="326" class="box-s">各组结果分别算排名再合并</text>
+  <text x="446" y="346" class="box-s">避免排在前面的文档占优势</text>
+
+  <line x1="598" y1="356" x2="598" y2="382" stroke="#2563eb" stroke-width="2" marker-end="url(#arr-b)"/>
+
+  <rect x="428" y="386" width="340" height="82" rx="12" fill="#ffffff" stroke="#bfdbfe" stroke-width="1.6"/>
+  <text x="446" y="416" class="box-t">Rerank 重排与过滤</text>
+  <text x="446" y="442" class="box-s">检查最高分是否达到当前模型的最低线</text>
+
+  <rect x="428" y="492" width="340" height="74" rx="12" fill="#fffbeb" stroke="#fcd34d" stroke-width="1.5"/>
+  <text x="446" y="522" class="warn-t">分数过低，直接拒答</text>
+  <text x="446" y="546" class="warn-s">回复库里没找到，省去生成模型调用</text>
+
+  <line x1="598" y1="468" x2="598" y2="488" stroke="#d97706" stroke-width="2" marker-end="url(#arr-a)"/>
+  <line x1="788" y1="426" x2="832" y2="426" stroke="#2563eb" stroke-width="2.4" marker-end="url(#arr-b)"/>
+
+  <!-- Stage 3 -->
+  <rect x="836" y="28" width="360" height="564" rx="18" fill="#f8fafc" stroke="#bfdbfe" stroke-width="2"/>
+  <text x="858" y="64" class="eyebrow">STEP 03 / VERIFY</text>
+  <text x="858" y="94" class="stage">生成与核对</text>
+
+  <rect x="856" y="118" width="320" height="148" rx="12" fill="#ffffff" stroke="#bfdbfe" stroke-width="1.6"/>
+  <text x="874" y="148" class="box-t">回答前先查缺失项</text>
+  <text x="874" y="174" class="box-s">比对问题和召回内容是否对得上：</text>
+  <text x="874" y="198" class="box-s">1. 项目期数与文档版本号</text>
+  <text x="874" y="220" class="box-s">2. 报价、维保等商务与文档类型</text>
+  <text x="874" y="242" class="box-s">3. 系统模块与型号（兼容空格和错字）</text>
+
+  <line x1="1016" y1="266" x2="1016" y2="294" stroke="#2563eb" stroke-width="2" marker-end="url(#arr-b)"/>
+
+  <rect x="856" y="298" width="320" height="122" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.5"/>
+  <text x="874" y="328" class="box-t">流式生成回答</text>
+  <text x="874" y="354" class="box-s">把缺失提醒和检索原文分开传给模型</text>
+  <text x="874" y="378" class="box-s">模型先摘录原话再写正文</text>
+  <text x="874" y="402" class="box-s">服务端去掉内部标签，实时流式输出</text>
+
+  <line x1="1016" y1="420" x2="1016" y2="452" stroke="#2563eb" stroke-width="2" marker-end="url(#arr-b)"/>
+
+  <rect x="856" y="456" width="320" height="110" rx="12" fill="#ffffff" stroke="#bfdbfe" stroke-width="1.6"/>
+  <text x="874" y="486" class="box-t">代码自动核对</text>
+  <text x="874" y="512" class="box-s">核对摘录的原话是否真在对应原文里</text>
+  <text x="874" y="534" class="box-s">比对提问和原文的型号、版本和模块</text>
+  <text x="874" y="556" class="box-s">检查正文里引用的页码是否有效</text>
+
+  <line x1="1196" y1="510" x2="1240" y2="510" stroke="#2563eb" stroke-width="2.4" marker-end="url(#arr-b)"/>
+
+  <!-- Stage 4 -->
+  <rect x="1244" y="28" width="328" height="564" rx="18" fill="#f8fafc" stroke="#e2e8f0" stroke-width="2"/>
+  <text x="1266" y="64" class="eyebrow">STEP 04 / OUTPUT</text>
+  <text x="1266" y="94" class="stage">页面展示</text>
+
+  <rect x="1264" y="136" width="288" height="176" rx="12" fill="#eff6ff" stroke="#93c5fd" stroke-width="1.8"/>
+  <text x="1284" y="170" class="ok-t">找到依据，正常回答</text>
+  <text x="1284" y="200" class="box-s">正文附带出处页码</text>
+  <text x="1284" y="226" class="box-s">底部列出蓝色参考来源和原话核对</text>
+  <text x="1284" y="252" class="box-s">点页码在右侧展开原 PDF 并标黄</text>
+  <text x="1284" y="278" class="box-s">支持收藏为笔记或点赞点踩</text>
+
+  <rect x="1264" y="346" width="288" height="176" rx="12" fill="#fffbeb" stroke="#fcd34d" stroke-width="1.8"/>
+  <text x="1284" y="380" class="warn-t">没找到依据，说明缺什么</text>
+  <text x="1284" y="410" class="warn-s">顶部黄色提示缺了哪个型号或版本</text>
+  <text x="1284" y="436" class="warn-s">正文写明缺失项，不套用相近资料</text>
+  <text x="1284" y="462" class="warn-s">底部来源切换为黄色「近似参考」</text>
+  <text x="1284" y="488" class="warn-s">展开核对卡片并标红差异处</text>
+
+  <text x="1268" y="564" class="box-s">记录耗时、Token 费用和点踩错例</text>
+</svg>

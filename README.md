@@ -1,163 +1,195 @@
+<div align="center">
+
 # MES-RAG
 
-一个面向制造业技术文档（MES、SCADA、ERP、WMS、PLM、QMS、SECS-GEM 等）的私有化知识库和问答项目，用来处理一两百页的 PDF/PPTX/DOCX 方案书、跨页硬件表、矢量流程图和扫描页。
+**面向制造业技术文档的私有化知识库与溯源问答工作台**
 
-技术栈：Vue 3 + TypeScript、FastAPI、ParadeDB（PostgreSQL 16 + `pgvector` + `pg_search`）、Redis + ARQ、Docling、PyMuPDF、LibreOffice。
+Vue 3 / FastAPI / ParadeDB (`pgvector` + `pg_search`) / Redis & ARQ / Docling / PyMuPDF / vLLM & Infinity
 
-## 架构
+<br />
 
-```mermaid
-flowchart TB
-    UI["Vue 3 前端\n资料库 / 流式问答 / 原文高亮 / Studio / 监控"] --> API["FastAPI\nConnectionPool + 单例 ModelGateway + SSE"]
+[功能展示](#功能展示) / [架构设计](#架构设计) / [功能概览](#功能概览) / [评测方法与结果](#评测方法与结果) / [快速启动](#快速启动)
 
-    subgraph Queue["Redis + ARQ 双队列"]
-        PQ["parse_queue (max_jobs=1)\nDocling CPU 分段解析 + LibreOffice 渲染"]
-        AQ["ai_queue (max_jobs=8)\n两段式 VLM / 摘要"]
-    end
+</div>
 
-    subgraph RAG["检索与问答"]
-        RW["多轮改写 / 跨文档子查询拆解"]
-        RET["ParadeDB 混合检索\npdb.jieba + code_tokens + pgvector HNSW\n+ IDF 文件名路由 + RRF"]
-        RR["Rerank 阈值拦截 + LLM 证据自检"]
-    end
+---
 
-    subgraph Infer["模型接口（OpenAI 兼容 + /v1/rerank）"]
-        CLOUD["云端 API\nOllama Cloud / OpenRouter"]
-        PRIV["内网 GPU\nvLLM / Infinity / Ollama"]
-    end
+## 项目介绍
 
-    API --> PQ
-    API --> AQ
-    API --> RW --> RET --> RR
-    RET <--> DB[("ParadeDB (PostgreSQL 16)\n文档版本 / 切片 / 向量 / BM25 / 反馈")]
-    PQ --> DB
-    AQ --> DB
-    API <--> Infer
-    PQ <--> Infer
-    AQ <--> Infer
-```
+MES-RAG 是一个面向制造业技术方案、设备规格书和现场规范（PDF、PPTX、DOCX、Markdown）的知识库问答工作台，重点解决工业编码搜不准、跨页长表和流程图解析丢信息、遇到近似资料容易张冠李戴的问题。所有检索基于单个 ParadeDB 实例完成，支持云端 API，也能一键切到单卡内网私有部署。
 
-## 实测数据
+<!-- 演示视频：在 GitHub 网页编辑本 README 时，将本地已录制的 doc/assets/MES-RAG-demo.mp4 拖入此处，GitHub 会自动生成内联可播放链接替换下面这行 -->
+> 演示视频文件已保存在 [doc/assets/MES-RAG-demo.mp4](doc/assets/MES-RAG-demo.mp4)（35 秒无厂家名连续录屏，包含提问流式作答、点击页码高亮 PDF 原页以及近似故障码拒答核对），在 GitHub 网页编辑器中拖入即可内联播放。
 
-测试语料为 1.20 GB、87 份制造业文档（57 份 PPTX、12 份 DOCX、18 份 PDF，共 4,382 条切片），评测集为 28 道题（含跨文档对比题和 7 道库外拒答题）。
+<p align="center">
+  <img src="doc/assets/capabilities.svg" alt="MES-RAG 核心能力概览" width="100%" />
+</p>
 
-| 测试项 | 改之前 | 改之后 | 做法 |
-| :--- | :--- | :--- | :--- |
-| 3 份样本检索 | 纯向量 Recall@5 81.0%，MRR 0.569 | 混合检索 + Rerank Recall@5 95.2%，MRR 0.786，忠实度和拒答率 100% | `pdb.jieba` + `code_tokens` 精确索引 + RRF + 精排阈值标定 |
-| 87 份全库盲搜 | Recall@5 跌到 76.2%，跨文档对比题误拒答或漏厂商 | MRR 回到 0.742，Q019/Q020/Q021 全部命中目标文档 | IDF 文件名路由 + 跨文档子查询拆解与分路精排 |
-| 147 页 PDF 解析 | Docling 走 8 GB 显卡报 CUDA OOM，吃满 31.8 GB 内存卡死 | 峰值内存稳在 1.73 GB、显存 0 MB，文本和表格 SHA-256 与 GPU 版完全一致 | 每 20 页 `page_range` 分段 + 4 线程 CPU + 段间 GC + 原子替换 |
-| 39 页纯扫描 PDF | 本地 RapidOCR 耗时 339.25 s，流程图丢失、表格小数点错漏 | 两段式 VLM 耗时 62.73 s（快 5.4×），流程图与数值正常还原 | 缩略图筛页 + 高清整页提取 |
-| 入库写数据库 | 跨机逐条插入单文件 4.52 s | `psycopg3` 批插降到 1.65 s（快 2.74×），4,382 切片全库占 84 MB | `executemany` 批插 |
-| 单卡 48G 全开源私有化 | 仅依赖云端商业 API，未测内网精度与吞吐 | 28 题 RAG MRR 0.807、忠实度和拒答率 100%，VLM 精读 39/43，5 并发 4K 输入 TTFT 712 ms、单路 72.7 tok/s | RTX 4090 48G 同卡部署 vLLM（`Qwen4-35B-A3B-FP8`）+ Infinity（`bge-m3` / `bge-reranker-v2-m3`，标定阈值 0.065） |
+---
 
-## 工程记录与取舍
+## 功能展示
 
-### 1. 用 ParadeDB 单库做混合检索，单独索引工业编码
+> 截图来自本地 86 份制造业文档库，厂家名、客户名和 Logo 已打码。
 
-工厂内网环境多维护一套 Milvus 和 Elasticsearch 成本偏高，文档删除和版本更新还要处理跨库双写同步。ParadeDB 在一套 PostgreSQL 16 里自带 `pgvector` 和 `pg_search`，业务表、向量索引和 BM25 索引都在同一个事务里更新。87 份文档、4,382 条切片全库占 84 MB，混合检索耗时 187~291 ms。
+### 溯源问答与原文高亮
 
-普通中文分词会把 `S7-300`、`01.61.04.0084548080`、`IF_MES_003`、`φ406-1422mm` 这类代号切碎。切块时用正则把型号、IP、物料码、接口编号抽到单独的 `code_tokens` 列，建 `pdb.whitespace` 索引，和正文 `pdb.jieba` 全文索引一起召回，再跟向量结果做 RRF 融合。
+点回答里的页码或底部来源，右侧会直接打开原 PDF 并标黄对应位置；下方核验区会检查模型引用的原话是不是真的出自该页。
 
-解析后处理在 [postprocess.py](backend/app/ingestion/postprocess.py) 里，主要处理 5 类常见问题：清理 PDF 抽出的多余中文空格、过滤带连续点线的目录页、按章节编号还原被拍平的标题层级、合并跨页拆断的表格并给超过 24 行的大表按行补表头、把 PPT 形状拼出来的碎片页整页渲染交给 VLM。
+<p align="center">
+  <img src="doc/assets/01-qa-citation-highlight.png" alt="溯源问答与原文高亮" width="96%" />
+</p>
 
-### 2. 长 PDF OOM 排障与纯 CPU 解析
+<br />
 
-跑 147 页、含 65 张表的 PDF 时，Docling 默认把模型加载到 8 GB 显卡上，触发 CUDA 内存不足后没有中止，反而在 CPU 侧不停重试申请页面缓存，把 31.8 GB 内存吃光导致机器卡死。旧代码又是在解析前先删旧记录，重跑失败把原来的切片也丢了。完整排查记录在 [doc/postmortem_docling_oom.md](doc/postmortem_docling_oom.md)。
+### 近似型号拒答
 
-后来把 PDF 改成超过 20 页按 `page_range` 每 20 页一段解析，限制 4 线程、`batch_size=2`、`queue_max_size=4`，每段结束手动 `gc.collect()`，重入库改成新切片全部准备好之后再单事务替换。拿 3 份文档在独立进程里对比了 CPU 和 GPU 解析结果，文本和表格输出的 SHA-256 完全一致，CPU 模式内存稳在 1.73 GB、显存为 0。之后整个系统就定成应用机纯 CPU 解析，GPU 只留给模型推理节点。
+库里只有相近型号、没有问到的那个型号时，不会把旧型号参数硬套过来。回答里先说明缺了什么，底部来源改成黄色「近似参考」，并把型号差异标红。
 
-### 3. 全库扩容后的召回修复与错例收集
+<p align="center">
+  <img src="doc/assets/02-hard-negative-guard.png" alt="近似型号拒答" width="96%" />
+</p>
 
-语料从 3 份扩到 87 份后，同一个厂商往往有十几份相似方案，正文里又不常写项目全称，全库盲搜时目标文档容易被挤出 Top-24。
+<br />
 
-分两步处理：第一步在 [retriever.py](backend/app/rag/retriever.py) 里按全库文件名词频算 IDF，把 `MES`、`方案` 和高频厂商名降权，让具体项目词权重更高，命中后补一轮定向召回；第二步在 [engine.py](backend/app/rag/engine.py) 里针对跨文档对比问法加了子查询拆解，拆成 2~3 条单实体查询并发召回，并且每条子查询各自独立做 Rerank 再按文档轮询合并。
+### 版本差异提醒
 
-防编造分两层：先用 [calibrate_rerank.py](backend/scripts/calibrate_rerank.py) 标定当前精排模型的分数下限，低于阈值直接拒答不调 LLM；过了阈值再由 Prompt 做证据检查。问答页可以点赞、点踩并选 5 类原因，后台自动把当次的改写查询、子查询和召回切片一起入库，支持导成 [eval_ablation.py](backend/scripts/eval_ablation.py) 同格式的评测集 JSON。
+文档库里只有旧版方案、提问却问新版改动时，直接提示缺少目标版本并标出差异，避免把旧版内容当成新版回答。
 
-### 4. 并发改动、文档版本与内网切换
+<p align="center">
+  <img src="doc/assets/03-version-mismatch-guard.png" alt="版本差异提醒" width="96%" />
+</p>
 
-后端把原来接口里同步短连接改成了线程安全的 `psycopg_pool.ConnectionPool` 加 `asyncio.to_thread`，不阻塞事件循环，Windows 和 Linux 都能跑。`ModelGateway` 从按请求新建改成 FastAPI `lifespan` 管理的全局单例，各模型角色的 `asyncio.Semaphore` 限流才真正生效；改设置后调用 `reload()` 重建客户端。流式问答传 `stream_options={"include_usage": True}` 拿服务端真实 Token 数，遇到不支持的上游报错时自动降级重试。ARQ 拆出 `parse_queue`（`max_jobs=1` 串行解析）和 `ai_queue`（`max_jobs=8` 跑 VLM、摘要），带 Redis 心跳检查，本地开发没起 Worker 时会自动回退到进程内执行。
+<br />
 
-文档按归一化后的 `doc_key` 管逻辑版本。传新版时先以非激活状态跑完解析和向量化，失败不影响旧版；成功后在一个事务里把旧版软归档、新版置活。检索默认只查激活版本，界面上可以直接回滚历史版本。
+### 资料库与笔记工作台
 
-所有模型调用走 OpenAI 兼容协议与 Rerank HTTP 接口（兼容 `/v1/rerank` 及 Infinity 默认 `/rerank`）。从云端 API 切到内网 vLLM、Infinity 或 Ollama 时，改页面设置或 [config/models.yaml](config/models.yaml) 里的 `base_url` 即可，离线选型见 [doc/private_deployment_guide.md](doc/private_deployment_guide.md)，单卡实操与 6 项验收见 [doc/autodl_vllm_runbook.md](doc/autodl_vllm_runbook.md)。
+支持整文件夹拖进去上传、切换历史版本和按目录勾选问答范围；选好文档后可以直接生成术语表、跨系统接口表或自测题。
 
-## 主要功能
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="doc/assets/04-library.png" alt="多格式资料库" width="100%" />
+      <p align="center"><sub>目录树、版本管理与范围勾选</sub></p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="doc/assets/05-studio-interface-table.png" alt="跨系统接口对照表" width="100%" />
+      <p align="center"><sub>按模板提取的跨系统接口表</sub></p>
+    </td>
+  </tr>
+</table>
 
-- 资料库与伴读阅读器：支持拖拽整个文件夹上传并保留目录层级、SHA-256 去重、逻辑版本历史与回滚；PDF/Office 原文分栏阅读，伴读栏集成文档摘要、业务图示页定位、单文档交互式业务流程图（自动推荐流程主题、按文档缓存、点击流程图节点联动左侧原文跳页高亮）与单文档问答。
-- 问答与溯源：流式输出回答，点击行内引用角标或来源卡片在右侧直接跳到对应页并高亮原文，可展开查看问题改写、子查询拆解、各阶段耗时和 Token 统计。
-- 学习工作台：按模板流式生成术语表、接口表和章节笔记（附带可点击溯源角标），集中管理对话收藏与从阅读器保存的交互式流程图笔记；章节自测题生成与原文定位。
-- 监控与反馈：入库分阶段耗时、实时上传与解析进度、失败任务单条与批量重试、模型调用 P95 延迟与费用、问答点踩原因统计及评测集导出。
+<br />
 
-## 启动方式
+### 耗时与错例监控
+
+记录解析和检索耗时、模型费用，失败任务可以直接点重试，问答页点踩的错例也会汇总在这里。
+
+<p align="center">
+  <img src="doc/assets/06-overview-monitor.png" alt="耗时与错例监控" width="96%" />
+</p>
+
+---
+
+## 架构设计
+
+### 系统整体架构
+
+ParadeDB 在单个 PostgreSQL 实例里同时存业务表、中文全文索引和向量索引；重 CPU 的文档解析与视觉模型识图拆到两个独立队列里异步跑，不阻塞在线问答。
+
+<p align="center">
+  <img src="doc/assets/architecture.svg" alt="MES-RAG 系统整体架构" width="100%" />
+</p>
+
+### 核心检索与核对流程
+
+提问先过安全与范围检查，再依次做改写、检索、重排、缺口检查和原话核对。查不到就尽早拒答，查得到就带页码和原句输出。
+
+<p align="center">
+  <img src="doc/assets/rag-pipeline.svg" alt="MES-RAG 核心检索与核对流程" width="100%" />
+</p>
+
+---
+
+## 功能概览
+
+### 文档解析与管理
+- 支持 PDF、PPTX、DOCX 和 Markdown 整目录上传，自动转 PDF 供在线预览和页码高亮
+- 长 PDF 按每 20 页分段在 CPU 上解析并释放内存，避免百页表格把显存和内存撑爆
+- 自动合并跨页表格、补全表头、去掉目录点线；扫描页和流程图先筛掉封面和装饰页，再交给视觉模型读图
+- 同名文档重新上传后在后台建好索引再切换，不影响正在查资料的人，历史版本可随时回退
+
+### 检索与防编造
+- 在单个 ParadeDB 里同时做中文全文检索、型号编码匹配和向量检索
+- 全库搜索时先按文件名加权定位相关文档，再合并结果，跨文档对比题会自动拆成多条子查询并行查
+- 重排分数低于阈值直接回复查不到，不调生成模型
+- 回答前先核对文档版本、期数、商务类型和设备型号有没有对上；回答后用代码逐条核对引用的原话和页码
+- 找不到直接依据时说明具体缺了什么，把相近文档放进黄色「近似参考」，不硬凑答案
+
+### 笔记工作台与监控
+- 可按选中的文档生成术语表、跨系统接口表、流程图和章节自测题，结果可点回原页核对
+- 监控页展示解析耗时、问答延迟、Token 费用和失败重试，并收集点踩错例
+- 对话、审核、读图、向量化和重排 5 个模型分别配置，支持 OpenRouter / Ollama Cloud，也能切到内网 vLLM、Infinity 或 Ollama
+
+---
+
+## 评测方法与结果
+
+检索和解析效果都在 87 份真实制造业文档上实测（共 1.20 GB，57 份 PPTX、12 份 DOCX、18 份 PDF，切分为 4,382 条片段，覆盖 MES、WMS、QMS、SCADA、APS、PLM、EAM、ERP 等 10 个目录）。
+
+评测集共 28 题，按日常容易出错的场景设计：
+- 查具体设备型号、故障码和接口参数（6 题）
+- 查跨页长表里的字段和数值（7 题）
+- 查流程图节点和工艺规则（4 题）
+- 跨多份方案做对比（4 题）
+- 库里没有答案的拒答题（7 题）：2 题完全无关，5 题故意换成相近型号、缺商务报价、错行业、错协议或错误前提，用来测模型会不会硬编
+
+评测分两步跑：
+1. 先跑 `backend/scripts/calibrate_rerank.py`，对比 21 道可答题和 7 道拒答题的 Rerank Top-1 分数，定出各模型的拒答线（Cohere 设为 `0.35`，`bge-reranker-v2-m3` 设为 `0.065`）。少数高分近似题不靠拉高阈值硬拦，留给后面的型号与原话核对处理。
+2. 再跑 `backend/scripts/eval_ablation.py`，在 87 份文档全库搜索下依次对比纯向量、纯全文、混合检索、混合加 Rerank 四组效果。检索层按标注的片段 ID 和页码算 `Recall@5` 与 `MRR`；生成层检查要点覆盖率、有没有编造原文里不存在的型号或数字、拒答准确率和 P95 耗时。
+
+<p align="center">
+  <img src="doc/assets/benchmark-charts.png" alt="关键实测对比" width="100%" />
+</p>
+
+87 份文档盲搜下，混合检索加 Rerank 把 `Recall@5` 从纯向量的 `57.1%` 提到 `90.5%`，`MRR` 从 `0.488` 提到 `0.807`；完整链路要点覆盖率 `85.5%`，忠实度 `100%`，7 道拒答题全部拦住。单张 RTX 4090 48 GB 上同时跑 `vLLM`（`Qwen4-35B-A3B-FP8`）和 `Infinity`（`bge-m3` 与 `bge-reranker-v2-m3`），5 并发 4K 输入平均首字延迟 `712 ms`、单路 `72.7 tok/s`，全库 4,382 条切片在 ParadeDB 中占 `84 MB`。
+
+---
+
+## 快速启动
 
 ### Docker Compose
 
-多阶段镜像（兼容 `linux/amd64` 与 Apple Silicon `linux/arm64`，支持 `--build-arg PIP_INDEX_URL=...` 加速构建）打包 Vue 3 前端、纯 CPU Python 3.12、Linux LibreOffice 以及思源/文泉驿中文字体：
-
 ```bash
 cp .env.example .env
-# 填入云端或内网模型 API Key（内网免鉴权可留空）
+# 在 .env 中填写云端 API Key；若连接内网私有化服务可留空
 
 docker compose --profile app up -d --build
-curl http://127.0.0.1:8000/health
+# 启动后访问 http://127.0.0.1:8000
 ```
-
-纯离线内网使用时，把预先下载的 Docling 缓存目录挂载到 `hf_cache`，并在 `.env` 里加 `HF_HUB_OFFLINE=1`。
 
 ### 本地开发
 
 ```bash
-# 启动 ParadeDB 和 Redis
+# 1. 启动 ParadeDB 和 Redis
 docker compose up -d
 
-# 安装后端依赖并建表
+# 2. 初始化后端依赖并建表
 cd backend
 uv sync
 uv run python scripts/init_db.py
-uv run python scripts/smoke_test_models.py
-
-# 如果本地没有文档，可以先导入内置的示例数据
+# 可选：导入 2 份内置脱敏示例文档快速体验
 uv run python scripts/seed_public_demo.py
 
-# 构建前端
-cd ../frontend
-npm install && npm run build
-
-# 启动后端（自动托管 frontend/dist，打开 http://127.0.0.1:8000）
-cd ../backend
-uv run uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
-
-# 需要独立后台队列时另开终端启动两个 Worker
-uv run arq app.workers.parse_worker.WorkerSettings
-uv run arq app.workers.ai_worker.WorkerSettings
+# 3. 构建前端并启动后端（自动托管 frontend/dist）
+cd ../frontend && npm install && npm run build
+cd ../backend && uv run uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 ```
 
-## 测试与评测
+### 测试与评测
 
 ```bash
 cd backend
-
-# 离线单元测试（后处理、检索均衡、子查询拆解、拒答、流式 Token 捕获、路径安全）
-uv run pytest -v
-
-# 标定 Rerank 拒答阈值
-uv run python scripts/calibrate_rerank.py
-
-# 跑 4 组检索消融实验并输出报告
-uv run python scripts/eval_ablation.py
-
-# 目录全量入库压测（带 HTTP 402/429 额度中断保护）
-uv run python scripts/bench_full_ingest.py <文档目录> --batch-db
+uv run pytest -v                              # 运行单元测试
+uv run python scripts/calibrate_rerank.py     # 标定当前重排模型的拒答阈值
+uv run python scripts/eval_ablation.py        # 运行四组检索消融与生成评测
 ```
-
-## 相关文档
-
-- [需求规格说明书 v1.4](doc/v1_4.md)
-- [系统架构与表结构设计](doc/architecture_v1.md)
-- [文档解析器选型实测](doc/code_artifact.md)
-- [1.20 GB 全量语料压测与优化报告](doc/benchmark_full_corpus.md)
-- [多模态视觉模型（VLM）选型实测](doc/benchmark_vlm_models.md)
-- [长 PDF OOM 事故复盘与 CPU/GPU 对照实验](doc/postmortem_docling_oom.md)
-- [私有化部署与硬件选型指南](doc/private_deployment_guide.md)
-- [AutoDL 私有化部署与验收记录（vLLM + Infinity）](doc/autodl_vllm_runbook.md)

@@ -1,0 +1,158 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 840" width="1600" height="840" role="img" aria-label="MES-RAG 系统架构设计">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 8 5 L 0 9 z" fill="#64748b"/>
+    </marker>
+    <marker id="arrow-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 8 5 L 0 9 z" fill="#2563eb"/>
+    </marker>
+    <style>
+      .eyebrow { font-family: 'JetBrains Mono', SFMono-Regular, Menlo, Consolas, monospace; font-size: 14px; letter-spacing: 2px; fill: #2563eb; font-weight: 600; }
+      .col-title { font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif; font-size: 24px; font-weight: 700; fill: #0f172a; }
+      .card-title { font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif; font-size: 19px; font-weight: 600; fill: #0f172a; }
+      .card-sub { font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif; font-size: 14.5px; fill: #475569; }
+      .chip { font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif; font-size: 13px; font-weight: 500; fill: #1d4ed8; }
+      .foot-title { font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif; font-size: 17px; font-weight: 600; fill: #0f172a; }
+      .foot-sub { font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif; font-size: 14px; fill: #475569; }
+    </style>
+  </defs>
+
+  <rect width="1600" height="840" fill="#ffffff"/>
+
+  <!-- Column 1: 01 / FRONTEND -->
+  <rect x="32" y="32" width="336" height="584" rx="18" fill="#f8fafc" stroke="#e2e8f0" stroke-width="2"/>
+  <text x="56" y="72" class="eyebrow">01 / WORKBENCH UI</text>
+  <text x="56" y="106" class="col-title">前端工作台</text>
+
+  <rect x="52" y="132" width="296" height="96" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.5"/>
+  <rect x="68" y="156" width="44" height="44" rx="10" fill="#eff6ff"/>
+  <g transform="translate(78 166) scale(1.0)" fill="none" stroke="#2563eb" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></g>
+  <text x="126" y="175" class="card-title">多格式资料库</text>
+  <text x="126" y="201" class="card-sub">目录树、版本管理、范围勾选</text>
+
+  <rect x="52" y="242" width="296" height="96" rx="12" fill="#ffffff" stroke="#bfdbfe" stroke-width="1.8"/>
+  <rect x="68" y="266" width="44" height="44" rx="10" fill="#eff6ff"/>
+  <g transform="translate(78 276) scale(1.0)" fill="none" stroke="#2563eb" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></g>
+  <text x="126" y="285" class="card-title">流式问答与高亮</text>
+  <text x="126" y="311" class="card-sub">核对提示、原话核验、PDF 定位</text>
+
+  <rect x="52" y="352" width="296" height="96" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.5"/>
+  <rect x="68" y="376" width="44" height="44" rx="10" fill="#eff6ff"/>
+  <g transform="translate(78 386) scale(1.0)" fill="none" stroke="#2563eb" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></g>
+  <text x="126" y="395" class="card-title">学习工作台</text>
+  <text x="126" y="421" class="card-sub">接口表、术语表、流程图、自测</text>
+
+  <rect x="52" y="462" width="296" height="96" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.5"/>
+  <rect x="68" y="486" width="44" height="44" rx="10" fill="#eff6ff"/>
+  <g transform="translate(78 496) scale(1.0)" fill="none" stroke="#2563eb" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></g>
+  <text x="126" y="505" class="card-title">监控与反馈</text>
+  <text x="126" y="531" class="card-sub">耗时明细、费用统计、错例回收</text>
+
+  <text x="56" y="594" class="card-sub">Vue 3, TypeScript, Vite, SSE 流式交互</text>
+
+  <!-- Arrow 1 -> 2 -->
+  <line x1="368" y1="324" x2="412" y2="324" stroke="#2563eb" stroke-width="2.4" marker-end="url(#arrow-blue)"/>
+
+  <!-- Column 2: 02 / CORE SERVICE -->
+  <rect x="416" y="32" width="400" height="584" rx="18" fill="#f8fafc" stroke="#bfdbfe" stroke-width="2"/>
+  <text x="440" y="72" class="eyebrow">02 / FASTAPI CORE</text>
+  <text x="440" y="106" class="col-title">后端服务与检索核对</text>
+
+  <rect x="436" y="132" width="360" height="106" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.5"/>
+  <text x="456" y="164" class="card-title">安全检查与问题改写</text>
+  <text x="456" y="191" class="card-sub">过滤注入和无关提问、补全多轮指代</text>
+  <text x="456" y="216" class="card-sub">多方案对比拆成并发子查询</text>
+
+  <rect x="436" y="252" width="360" height="118" rx="12" fill="#ffffff" stroke="#bfdbfe" stroke-width="1.8"/>
+  <text x="456" y="284" class="card-title">混合检索与重排</text>
+  <text x="456" y="311" class="card-sub">中文 BM25 + 编码匹配 + HNSW 向量</text>
+  <text x="456" y="336" class="card-sub">文件名加权定位 + RRF 合并排序</text>
+  <text x="456" y="358" class="card-sub" fill="#2563eb">Rerank 重排与低分过滤</text>
+
+  <rect x="436" y="384" width="360" height="106" rx="12" fill="#ffffff" stroke="#bfdbfe" stroke-width="1.8"/>
+  <text x="456" y="416" class="card-title">缺失检查与原话核对</text>
+  <text x="456" y="443" class="card-sub">回答前查版本、期数、商务类型和型号</text>
+  <text x="456" y="468" class="card-sub">回答后用代码核对原话、型号和页码</text>
+
+  <rect x="436" y="504" width="360" height="86" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.5"/>
+  <text x="456" y="536" class="card-title">模型网关与 PDF 高亮</text>
+  <text x="456" y="563" class="card-sub">并发限流、热更新配置、PyMuPDF 标黄</text>
+
+  <!-- Arrow 2 -> 3 -->
+  <line x1="816" y1="210" x2="860" y2="210" stroke="#64748b" stroke-width="2.2" marker-end="url(#arrow)"/>
+  <line x1="816" y1="440" x2="860" y2="440" stroke="#2563eb" stroke-width="2.4" marker-end="url(#arrow-blue)"/>
+
+  <!-- Column 3: 03 / ASYNC INGESTION QUEUE -->
+  <rect x="864" y="32" width="344" height="584" rx="18" fill="#f8fafc" stroke="#e2e8f0" stroke-width="2"/>
+  <text x="888" y="72" class="eyebrow">03 / ASYNC WORKERS</text>
+  <text x="888" y="106" class="col-title">文档解析与双队列</text>
+
+  <rect x="884" y="132" width="304" height="148" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.5"/>
+  <rect x="900" y="148" width="114" height="24" rx="6" fill="#eff6ff"/>
+  <text x="957" y="165" text-anchor="middle" class="chip">parse_queue</text>
+  <text x="900" y="198" class="card-title">CPU 分段文档解析</text>
+  <text x="900" y="224" class="card-sub">Docling 4 线程每 20 页分段</text>
+  <text x="900" y="248" class="card-sub">LibreOffice 转预览 PDF 与截图</text>
+  <text x="900" y="270" class="card-sub">单并发常驻单例，防 OOM</text>
+
+  <rect x="884" y="296" width="304" height="140" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.5"/>
+  <rect x="900" y="312" width="90" height="24" rx="6" fill="#eff6ff"/>
+  <text x="945" y="329" text-anchor="middle" class="chip">ai_queue</text>
+  <text x="900" y="362" class="card-title">并发视觉识图与摘要</text>
+  <text x="900" y="388" class="card-sub">缩略图过滤装饰页，高清提取流程图</text>
+  <text x="900" y="412" class="card-sub">批量 Embedding 向量化与文档摘要</text>
+
+  <rect x="884" y="452" width="304" height="138" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.5"/>
+  <text x="900" y="484" class="card-title">文本清洗与版本切换</text>
+  <text x="900" y="510" class="card-sub">去目录点线、还原多级章节标题</text>
+  <text x="900" y="534" class="card-sub">合并跨页表格并补表头、提取编码</text>
+  <text x="900" y="558" class="card-sub">新版本建好索引后再切换，支持回滚</text>
+
+  <!-- Arrow 3 -> 4 -->
+  <line x1="1208" y1="324" x2="1252" y2="324" stroke="#64748b" stroke-width="2.2" marker-end="url(#arrow)"/>
+
+  <!-- Column 4: 04 / INFERENCE -->
+  <rect x="1256" y="32" width="312" height="584" rx="18" fill="#f8fafc" stroke="#e2e8f0" stroke-width="2"/>
+  <text x="1280" y="72" class="eyebrow">04 / MODEL LAYER</text>
+  <text x="1280" y="106" class="col-title">模型推理层</text>
+
+  <rect x="1276" y="132" width="272" height="202" rx="12" fill="#ffffff" stroke="#bfdbfe" stroke-width="1.8"/>
+  <rect x="1292" y="148" width="110" height="24" rx="6" fill="#eff6ff"/>
+  <text x="1347" y="165" text-anchor="middle" class="chip">内网私有化</text>
+  <text x="1292" y="198" class="card-title">单卡 48G 开源方案</text>
+  <text x="1292" y="226" class="card-sub">vLLM: Qwen4-35B-A3B-FP8</text>
+  <text x="1292" y="250" class="card-sub">承担问答、改写与视觉读图</text>
+  <text x="1292" y="280" class="card-sub">Infinity: bge-m3 向量化</text>
+  <text x="1292" y="304" class="card-sub">Infinity: bge-reranker-v2-m3</text>
+
+  <rect x="1276" y="352" width="272" height="162" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.5"/>
+  <rect x="1292" y="368" width="84" height="24" rx="6" fill="#f1f5f9"/>
+  <text x="1334" y="385" text-anchor="middle" class="chip" fill="#334155">云端 API</text>
+  <text x="1292" y="418" class="card-title">OpenAI 兼容接入</text>
+  <text x="1292" y="446" class="card-sub">OpenRouter 与 Ollama Cloud</text>
+  <text x="1292" y="470" class="card-sub">支持按角色配置地址与并发</text>
+  <text x="1292" y="494" class="card-sub">设置页可一键切换内网模式</text>
+
+  <rect x="1276" y="530" width="272" height="60" rx="12" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1.2"/>
+  <text x="1412" y="566" text-anchor="middle" class="chip">支持 Ollama, Xinference, TEI</text>
+
+  <!-- Bottom Infrastructure Bar: 05 / STORAGE -->
+  <rect x="32" y="644" width="1536" height="164" rx="18" fill="#f8fafc" stroke="#e2e8f0" stroke-width="2"/>
+  <text x="56" y="680" class="eyebrow">05 / DATA AND INFRASTRUCTURE</text>
+
+  <rect x="56" y="698" width="520" height="86" rx="12" fill="#ffffff" stroke="#bfdbfe" stroke-width="1.6"/>
+  <text x="78" y="732" class="foot-title">ParadeDB (PostgreSQL 16 单库)</text>
+  <text x="78" y="760" class="foot-sub">业务表、pgvector HNSW 向量索引、pg_search BM25 同事务更新</text>
+
+  <rect x="600" y="698" width="440" height="86" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.5"/>
+  <text x="622" y="732" class="foot-title">Redis + ARQ 任务队列</text>
+  <text x="622" y="760" class="foot-sub">解析与 AI 队列分离、进度推送、无 Worker 自动回退</text>
+
+  <rect x="1064" y="698" width="480" height="86" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.5"/>
+  <text x="1086" y="732" class="foot-title">本地文件与预览缓存</text>
+  <text x="1086" y="760" class="foot-sub">原始文件、转出的预览 PDF、图示页图片缓存</text>
+
+  <!-- Vertical connectors to storage -->
+  <line x1="616" y1="616" x2="616" y2="644" stroke="#64748b" stroke-width="2" marker-end="url(#arrow)"/>
+  <line x1="1036" y1="616" x2="1036" y2="644" stroke="#64748b" stroke-width="2" marker-end="url(#arrow)"/>
+</svg>

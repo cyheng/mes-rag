@@ -50,7 +50,7 @@
 
 ## 5. 定型方案与后处理规则
 
-主解析链定为：Docling（关闭本地 OCR）+ PyMuPDF / LibreOffice（按需整页转 PNG）+ VLM（两段式筛页与高清提取）。
+主解析链定为：Docling（关闭本地 OCR）+ PyMuPDF / LibreOffice（按需整页转 PNG）+ VLM（缩略图筛页与高清提取）。
 
 | 文件 / 页面类型 | 处理方式 | 说明 |
 | :--- | :--- | :--- |

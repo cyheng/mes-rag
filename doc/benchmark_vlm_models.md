@@ -4,7 +4,7 @@
 
 ## 1. 为什么要重测视觉模型
 
-两段式视觉解析（[vlm_pipeline.py](../backend/app/ingestion/vlm_pipeline.py)）用到两个视觉角色：
+视觉模型解析流程（[vlm_pipeline.py](../backend/app/ingestion/vlm_pipeline.py)）用到两个视觉角色：
 
 - `vlm_triage`（初筛）：读低清缩略图做二分类，滤掉封面、目录、普通 Word 表格和人员照片，只保留工艺流程图、架构图、网络拓扑图、软件界面截图和纯扫描页。
 - `vlm_hd`（高清精读）：读 160 DPI 整页 PNG，提取流程节点、箭头方向、判断分支、硬件型号和监控数值，写成 Markdown 存入视觉切片。

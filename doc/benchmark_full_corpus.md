@@ -101,11 +101,11 @@
 | 加文件名路由与 Top-3 均衡 | 83 份 / 4,382 切片 | 81.0% (+4.8%) | 0.718 | 100.0% (7/7) | 291 ms | Q018 从 `0/4` 恢复到 `4/4`；Q012 汇总表从 MISS 回到 `rank=3`；入库 `secgem` 英文手册后 Q027 仍正确拒答 |
 | 升级为 IDF 稀缺词路由 | 84 份 / 4,402 切片 | 81.0% | 0.742 (+0.040) | 100.0% (7/7) | 268 ms | 高频厂商词自动降权，Q017 从 MISS 回到 `rank=1`（0.8811），Q018 保持 `rank=1` |
 
-## 5. 纯图扫描 PDF：两段式云端 VLM vs 本地 RapidOCR
+## 5. 纯图扫描 PDF：云端视觉模型解析 vs 本地 RapidOCR
 
-测试文件为 39 页整本 0 字符的 `APS/ERP与MES、APS.pdf`（5.69 MB），对比本地 RapidOCR 和两段式云端 VLM（PyMuPDF 渲染 + `glm-5.3-flash` 缩略图筛页 + 高清提取）：
+测试文件为 39 页整本 0 字符的 `APS/ERP与MES、APS.pdf`（5.69 MB），对比本地 RapidOCR 和云端视觉模型解析（PyMuPDF 渲染 + `glm-5.3-flash` 缩略图筛页 + 高清提取）：
 
-| 维度 | 本地 RapidOCR（见 `code_artifact.md`） | 两段式云端 VLM |
+| 维度 | 本地 RapidOCR（见 `code_artifact.md`） | 云端视觉模型解析 |
 | :--- | :--- | :--- |
 | 总耗时 | 339.25 s | 62.73 s（快 5.4×） |
 | 本地显存占用 | 需 CPU 或额外维护 `onnxruntime-gpu` | 0 MB |

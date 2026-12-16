@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 from app.core.config import get_settings
-from app.gateway.model_gateway import ModelGateway
+from app.llm_gateway.model_gateway import ModelGateway
 from app.ingestion.models import PageInfo
 from app.ingestion.pipeline import PROGRESS_SPANS, ParseProgressTracker
 from app.ingestion.vlm_pipeline import run_two_stage_vlm
@@ -178,7 +178,7 @@ async def test_ingest_file_emits_smooth_parse_progress_while_docling_runs(tmp_pa
 
     async def fake_run_db(fn, *args, **kwargs):
         calls_db.append(getattr(fn, "__name__", "?"))
-        if getattr(fn, "__name__", "") == "_prepare_doc_row":
+        if getattr(fn, "__name__", "") == "prepare_document_row":
             return ("doc-1", False, "", None)
         return None
 

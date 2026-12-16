@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.core.config import get_settings
-from app.gateway.model_gateway import ChatResult, RerankItem, RerankResult
+from app.llm_gateway.model_gateway import ChatResult, RerankItem, RerankResult
 from app.rag.engine import (
     STANDARD_REJECT_MSG,
     RAGEngine,

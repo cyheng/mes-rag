@@ -10,8 +10,10 @@ from typing import Any
 import psycopg
 
 from app.core.config import AppSettings, get_settings
-from app.core.db import db_connection, run_db
-from app.gateway.model_gateway import ModelGateway
+from app.core.db import run_db
+from app.llm_gateway.model_gateway import ModelGateway
+from app.repositories import document_repository as doc_repo
+from app.repositories.common import RecordNotFoundError
 
 SUMMARY_PROMPT = """你是智能制造领域的资深架构师。请基于下面提供的“文档骨架（目录标题树 + 开头概述 + 各章节首段采样）”，生成一份结构清晰、一眼易读的文档速览卡片（不要写成一整段密集文字）。
 请仅返回严格 JSON，格式如下：
@@ -39,25 +41,13 @@ SUMMARY_PROMPT = """你是智能制造领域的资深架构师。请基于下面
 }"""
 
 
-def build_document_skeleton(conn: psycopg.Connection, doc_id: str, max_chars: int = 4500) -> tuple[str, str]:
+def build_document_skeleton(dsn: str, doc_id: str, max_chars: int = 4500) -> tuple[str, str]:
     """Assemble TOC + first 3 chunks + first snippet per distinct top-level section (avoids full-text overflow)."""
-    with conn.cursor() as cur:
-        cur.execute("SELECT file_name, category, page_count FROM documents WHERE id = %s;", (doc_id,))
-        row = cur.fetchone()
-        if not row:
-            raise ValueError(f"Document not found: {doc_id}")
-        file_name, category, page_count = row
-
-        cur.execute(
-            """
-            SELECT chunk_index, section_path, locator_label, chunk_type, content
-            FROM chunks
-            WHERE doc_id = %s
-            ORDER BY chunk_index ASC;
-            """,
-            (doc_id,),
-        )
-        rows = cur.fetchall()
+    try:
+        doc_row, rows = doc_repo.get_document_skeleton_rows(dsn, doc_id)
+    except RecordNotFoundError as exc:
+        raise ValueError(str(exc)) from exc
+    file_name, category, page_count = doc_row
 
     toc: list[str] = []
     seen_sections: set[str] = set()
@@ -120,11 +110,7 @@ async def generate_document_preview(
     gateway = gateway or ModelGateway(settings)
 
     try:
-        def _load_skeleton() -> tuple[str, str]:
-            with db_connection(settings.psycopg_dsn) as conn:
-                return build_document_skeleton(conn, doc_id)
-
-        file_name, skeleton = await run_db(_load_skeleton)
+        file_name, skeleton = await run_db(build_document_skeleton, settings.psycopg_dsn, doc_id)
 
         parsed: dict[str, Any] | None = None
         last_raw = ""
@@ -185,22 +171,12 @@ async def generate_document_preview(
             "model": last_model,
         }
 
-        def _save_preview() -> dict[str, Any]:
-            with db_connection(settings.psycopg_dsn, autocommit=True) as conn:
-                with conn.cursor() as cur:
-                    # Preserve previously cached doc-level flowcharts when refreshing summary
-                    cur.execute("SELECT preview_json FROM documents WHERE id = %s;", (doc_id,))
-                    row = cur.fetchone()
-                    existing = row[0] if (row and isinstance(row[0], dict)) else {}
-                    if isinstance(existing.get("flowcharts"), list):
-                        preview["flowcharts"] = existing["flowcharts"]
-                    cur.execute(
-                        "UPDATE documents SET preview_json = %s::jsonb, updated_at = now() WHERE id = %s;",
-                        (json.dumps(preview, ensure_ascii=False), doc_id),
-                    )
-            return preview
-
-        return await run_db(_save_preview)
+        return await run_db(
+            doc_repo.save_document_preview_preserving_flowcharts,
+            settings.psycopg_dsn,
+            doc_id,
+            preview,
+        )
     finally:
         if own_gw:
             await gateway.close()

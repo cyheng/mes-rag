@@ -6,7 +6,6 @@ import shutil
 from pathlib import Path
 
 from app.core.config import AppSettings, get_settings
-from app.core.db import db_connection
 
 
 class StorageManager:
@@ -39,19 +38,15 @@ class StorageManager:
             return True
         return False
 
-    def gc_orphan_doc_dirs(self) -> int:
-        """Delete any storage/docs/{doc_id} folders whose doc_id no longer exists in ParadeDB."""
+    def gc_orphan_doc_dirs(self, valid_doc_ids: set[str]) -> int:
+        """Delete any storage/docs/{doc_id} folders whose doc_id is not in `valid_doc_ids`."""
         docs_root = self.root / "docs"
         if not docs_root.exists():
             return 0
-        with db_connection(self.settings.psycopg_dsn) as conn:
-            with conn.cursor() as cur:
-                cur.execute("SELECT id::text FROM documents;")
-                valid_ids = {r[0] for r in cur.fetchall()}
 
         removed = 0
         for child in docs_root.iterdir():
-            if child.is_dir() and child.name not in valid_ids:
+            if child.is_dir() and child.name not in valid_doc_ids:
                 shutil.rmtree(child, ignore_errors=True)
                 removed += 1
         return removed

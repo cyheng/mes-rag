@@ -5,10 +5,11 @@ from __future__ import annotations
 import asyncio
 import io
 import json
-import logging
 from typing import Any, Protocol, runtime_checkable
 
-logger = logging.getLogger(__name__)
+from app.core.logging import get_logger
+
+logger = get_logger(__name__)
 
 SEND_TIMEOUT_SEC = 10.0
 PATCH_TIMEOUT_SEC = 10.0

@@ -9,8 +9,11 @@ import re
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
-from app.gateway.model_gateway import ModelGateway
+from app.core.logging import get_logger
+from app.llm_gateway.model_gateway import ModelGateway
 from app.ingestion.models import PageInfo
+
+logger = get_logger(__name__)
 
 TRIAGE_PROMPT = """你是一个工业制造技术文档的图示筛选专家。请判断这张文档页面截图是否包含**核心业务图示**（值得收入“图示导航”并由视觉模型深入解读）。
 严格规则：
@@ -53,8 +56,8 @@ def _parse_triage_json(text: str) -> tuple[bool, str, str]:
             cat = str(obj.get("category", "unknown"))[:64]
             reason = str(obj.get("reason", ""))[:120]
             return keep, cat, reason
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("VLM triage JSON parse fallback: %s", exc)
     keep_guess = '"keep": true' in cleaned.lower() or "true" in cleaned.lower()
     return keep_guess, "fallback", cleaned[:100]
 
@@ -76,8 +79,8 @@ async def run_two_stage_vlm(
             return
         try:
             await on_progress(phase, done, total)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("VLM progress callback failed (%s %d/%d): %s", phase, done, total, exc)
 
     candidates = [
         p for _, p in sorted(pages.items())
@@ -203,10 +206,11 @@ async def backfill_document_vlm(
 ) -> dict[str, int]:
     """Lightweight cloud-only VLM backfill for an existing ready document (ZERO TableFormer / ZERO GPU)."""
     import time
-    from app.core.db import db_connection, run_db
+    from app.core.db import run_db
     from app.ingestion.docling_parser import LocalDoclingParser
     from app.ingestion.postprocess import extract_code_tokens
     from app.ingestion.renderer import PageRenderer
+    from app.repositories import ingestion_repository as ingest_repo
 
     own_gw = gateway is None
     gw = gateway or ModelGateway(settings)
@@ -215,45 +219,12 @@ async def backfill_document_vlm(
         return {"rendered": 0, "vlm_parsed": 0, "total_vlm_pages": 0, "render_ms": 0, "vlm_ms": 0}
 
     try:
-        def _load_existing_pages() -> tuple[str, list[tuple]]:
-            if reset:
-                with db_connection(settings.psycopg_dsn) as conn_r:
-                    with conn_r.cursor() as cur_r:
-                        cur_r.execute("DELETE FROM chunks WHERE doc_id = %s AND chunk_type = 'visual';", (doc_id,))
-                        cur_r.execute(
-                            """
-                            UPDATE document_pages
-                            SET is_vlm_candidate = FALSE,
-                                vlm_triage_keep = NULL,
-                                vlm_triage_reason = NULL,
-                                vlm_parsed = FALSE,
-                                thumb_rel_path = NULL,
-                                image_rel_path = NULL
-                            WHERE doc_id = %s;
-                            """,
-                            (doc_id,),
-                        )
-                        cur_r.execute("UPDATE documents SET vlm_pages_used = 0 WHERE id = %s;", (doc_id,))
-                    conn_r.commit()
-            with db_connection(settings.psycopg_dsn) as conn:
-                with conn.cursor() as cur:
-                    cur.execute("SELECT category FROM documents WHERE id = %s;", (doc_id,))
-                    drow = cur.fetchone()
-                    cat_val = drow[0] if drow else "MES"
-                    cur.execute(
-                        """
-                        SELECT page_no, page_title, group_id, page_type, raw_char_count,
-                               is_vlm_candidate, vlm_triage_keep, vlm_triage_reason,
-                               vlm_parsed, thumb_rel_path, image_rel_path
-                        FROM document_pages
-                        WHERE doc_id = %s
-                        ORDER BY page_no ASC;
-                        """,
-                        (doc_id,),
-                    )
-                    return cat_val, cur.fetchall()
-
-        category, db_pages = await run_db(_load_existing_pages)
+        category, db_pages = await run_db(
+            ingest_repo.load_pages_for_vlm_backfill,
+            settings.psycopg_dsn,
+            doc_id,
+            reset=reset,
+        )
 
         pages: dict[int, PageInfo] = {}
         for r in db_pages:
@@ -343,112 +314,55 @@ async def backfill_document_vlm(
             is_pptx = ext == ".pptx"
             texts = [f"[{p.page_title or f'图示页 {p.page_no}'}]\n{p.visual_text}" for p in new_visual_pages]
             emb_res = await gw.embed([t[:4500] for t in texts], role="embedding", scene="vlm_backfill_embed")
-
-            def _insert_visual_chunks() -> None:
-                with db_connection(settings.psycopg_dsn) as conn:
-                    with conn.cursor() as cur:
-                        cur.execute("SELECT COALESCE(MAX(chunk_index), 0) FROM chunks WHERE doc_id = %s;", (doc_id,))
-                        next_idx = cur.fetchone()[0] + 1
-                        for p, content, vec in zip(new_visual_pages, texts, emb_res.vectors):
-                            locator = f"Slide {p.page_no}" if is_pptx else f"P{p.page_no}"
-                            section = p.page_title or f"图示页 {p.page_no}"
-                            vec_lit = "[" + ",".join(f"{x:.6f}" for x in vec) + "]"
-                            cur.execute(
-                                """
-                                INSERT INTO chunks (
-                                    doc_id, chunk_index, chunk_type, content, code_tokens,
-                                    section_path, locator_type, locator_label, page_numbers,
-                                    primary_page_no, group_id, image_rel_path, category, metadata, embedding
-                                )
-                                VALUES (%s, %s, 'visual', %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, '{"vlm_backfill": true}'::jsonb, %s::vector);
-                                """,
-                                (
-                                    doc_id,
-                                    next_idx,
-                                    content,
-                                    extract_code_tokens(content),
-                                    section,
-                                    "slide" if is_pptx else "page",
-                                    locator,
-                                    [p.page_no],
-                                    p.page_no,
-                                    p.group_id,
-                                    p.image_rel_path,
-                                    category,
-                                    vec_lit,
-                                ),
-                            )
-                            next_idx += 1
-                    conn.commit()
-
-            await run_db(_insert_visual_chunks)
+            chunk_records = [
+                (
+                    content,
+                    extract_code_tokens(content),
+                    p.page_title or f"图示页 {p.page_no}",
+                    "slide" if is_pptx else "page",
+                    f"Slide {p.page_no}" if is_pptx else f"P{p.page_no}",
+                    [p.page_no],
+                    p.page_no,
+                    p.group_id,
+                    p.image_rel_path,
+                    category,
+                    "[" + ",".join(f"{x:.6f}" for x in vec) + "]",
+                )
+                for p, content, vec in zip(new_visual_pages, texts, emb_res.vectors)
+            ]
+            await run_db(ingest_repo.insert_vlm_backfill_chunks, settings.psycopg_dsn, doc_id, chunk_records)
 
         # Persist updated document_pages + vlm_pages_used + real vlm_ms/render_ms metrics
         total_vlm_pages = sum(1 for p in pages.values() if p.vlm_parsed)
-
-        def _persist_pages_and_metrics() -> None:
-            with db_connection(settings.psycopg_dsn) as conn:
-                with conn.cursor() as cur:
-                    for p in pages.values():
-                        cur.execute(
-                            """
-                            INSERT INTO document_pages (
-                                doc_id, page_no, page_title, group_id, page_type, raw_char_count,
-                                is_vlm_candidate, vlm_triage_keep, vlm_triage_reason, vlm_parsed,
-                                thumb_rel_path, image_rel_path
-                            )
-                            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                            ON CONFLICT (doc_id, page_no) DO UPDATE SET
-                                page_title = CASE WHEN EXCLUDED.page_title <> '' THEN EXCLUDED.page_title ELSE document_pages.page_title END,
-                                page_type = EXCLUDED.page_type,
-                                is_vlm_candidate = EXCLUDED.is_vlm_candidate,
-                                vlm_triage_keep = COALESCE(EXCLUDED.vlm_triage_keep, document_pages.vlm_triage_keep),
-                                vlm_triage_reason = COALESCE(EXCLUDED.vlm_triage_reason, document_pages.vlm_triage_reason),
-                                vlm_parsed = (document_pages.vlm_parsed OR EXCLUDED.vlm_parsed),
-                                thumb_rel_path = COALESCE(EXCLUDED.thumb_rel_path, document_pages.thumb_rel_path),
-                                image_rel_path = COALESCE(EXCLUDED.image_rel_path, document_pages.image_rel_path);
-                            """,
-                            (
-                                doc_id,
-                                p.page_no,
-                                p.page_title,
-                                p.group_id,
-                                p.page_type,
-                                p.raw_char_count,
-                                p.is_vlm_candidate,
-                                p.vlm_triage_keep,
-                                p.vlm_triage_reason,
-                                p.vlm_parsed,
-                                p.thumb_rel_path,
-                                p.image_rel_path,
-                            ),
-                        )
-                    if reset and max_valid_page > 0:
-                        cur.execute(
-                            "DELETE FROM document_pages WHERE doc_id = %s AND page_no > %s;",
-                            (doc_id, max_valid_page),
-                        )
-                    cur.execute(
-                        """
-                        UPDATE documents
-                        SET vlm_pages_used = %s,
-                            vlm_enabled = TRUE,
-                            page_count = CASE WHEN %s > 0 THEN %s ELSE page_count END,
-                            ingest_metrics_json = COALESCE(ingest_metrics_json, '{}'::jsonb) || %s::jsonb,
-                            updated_at = now()
-                        WHERE id = %s;
-                        """,
-                        (
-                            total_vlm_pages,
-                            max_valid_page if (reset and ext == ".pptx") else 0,
-                            max_valid_page if (reset and ext == ".pptx") else 0,
-                            json.dumps({"vlm_ms": vlm_ms, "render_ms": render_ms}),
-                            doc_id,
-                        ),
-                    )
-                conn.commit()
-
-        await run_db(_persist_pages_and_metrics)
+        page_rows = [
+            (
+                doc_id,
+                p.page_no,
+                p.page_title,
+                p.group_id,
+                p.page_type,
+                p.raw_char_count,
+                p.is_vlm_candidate,
+                p.vlm_triage_keep,
+                p.vlm_triage_reason,
+                p.vlm_parsed,
+                p.thumb_rel_path,
+                p.image_rel_path,
+            )
+            for p in pages.values()
+        ]
+        await run_db(
+            ingest_repo.persist_vlm_backfill_pages_and_metrics,
+            settings.psycopg_dsn,
+            doc_id=doc_id,
+            page_rows=page_rows,
+            reset=reset,
+            max_valid_page=max_valid_page,
+            ext=ext,
+            total_vlm_pages=total_vlm_pages,
+            vlm_ms=vlm_ms,
+            render_ms=render_ms,
+        )
 
         return {
             "rendered": rendered_count,

@@ -5,6 +5,7 @@ from __future__ import annotations
 import inspect
 from fastapi.testclient import TestClient
 
+import app.api.tasks as tasks_mod
 import app.main as main_mod
 from app.workers import ai_worker, parse_worker
 
@@ -41,7 +42,7 @@ def test_arq_workers_configuration_and_parser_args() -> None:
 
 
 def test_task_retry_routes_and_upload_fallback_lookup(tmp_path) -> None:
-    paths = {getattr(r, "path", "") for r in main_mod.app.routes}
+    paths = set(main_mod.app.openapi()["paths"].keys())
     assert "/api/tasks/{job_id}/retry" in paths
     assert "/api/tasks/retry-failed" in paths
 
@@ -58,9 +59,9 @@ def test_task_retry_routes_and_upload_fallback_lookup(tmp_path) -> None:
     os.utime(older, (now - 60, now - 60))
     os.utime(newer, (now, now))
 
-    found = main_mod._find_uploaded_file_by_name(tmp_path, "sample.pdf")
+    found = tasks_mod._find_uploaded_file_by_name(tmp_path, "sample.pdf")
     assert found is not None
     fp, rel = found
     assert fp == newer
     assert rel == "manuals/sample.pdf"
-    assert main_mod._find_uploaded_file_by_name(tmp_path, "missing.pdf") is None
+    assert tasks_mod._find_uploaded_file_by_name(tmp_path, "missing.pdf") is None

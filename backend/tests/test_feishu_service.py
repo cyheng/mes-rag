@@ -22,6 +22,7 @@ import pytest
 
 import app.feishu.service as service_mod
 import app.feishu.store as store_mod
+import app.repositories.feishu_repository as feishu_repo
 from app.core.config import get_settings
 from app.feishu.highlight_image import HighlightRenderResult
 from app.feishu.service import (
@@ -1077,7 +1078,7 @@ async def test_feishu_store_persist_meta_and_feedback_source(monkeypatch) -> Non
     def fake_db_connection(*args: Any, **kwargs: Any):
         yield _RecordingConn(executes, ("msg-uuid-1",))
 
-    monkeypatch.setattr(store_mod, "db_connection", fake_db_connection)
+    monkeypatch.setattr(feishu_repo, "db_connection", fake_db_connection)
     store = FeishuStore(_settings(), FakeRedis())
     done_payload = _done_payload("回答", [_citation("方案A.pdf", "P42", chunk_id=11)])
     msg_id = await store.persist_qa_turn(
@@ -1138,7 +1139,7 @@ async def test_feishu_store_session_timeout_creates_new_conversation(monkeypatch
     def fake_db_connection(*args: Any, **kwargs: Any):
         yield Conn(executes, None)
 
-    monkeypatch.setattr(store_mod, "db_connection", fake_db_connection)
+    monkeypatch.setattr(feishu_repo, "db_connection", fake_db_connection)
     store = FeishuStore(_settings(feishu_session_timeout_min=30), FakeRedis())
 
     state["active"] = ("conv-old", datetime.now(timezone.utc) - timedelta(minutes=31))
@@ -1390,7 +1391,7 @@ async def test_feishu_store_get_history_sql_tiebreaker(monkeypatch) -> None:
     def fake_db_connection(*args: Any, **kwargs: Any):
         yield Conn(executes, None)
 
-    monkeypatch.setattr(store_mod, "db_connection", fake_db_connection)
+    monkeypatch.setattr(feishu_repo, "db_connection", fake_db_connection)
     store = FeishuStore(_settings(), FakeRedis())
     history = await store.get_history("conv-1")
     assert [m["role"] for m in history] == ["user", "assistant"]
@@ -1706,7 +1707,7 @@ def test_worker_missing_credentials_returns_nonzero_exit_code(monkeypatch) -> No
     assert worker_mod.main() == 1
 
 
-def test_worker_ready_timeout_returns_nonzero_and_logs(monkeypatch, capsys) -> None:
+def test_worker_ready_timeout_returns_nonzero_and_logs(monkeypatch, caplog) -> None:
     import time as time_mod
     import app.workers.feishu_worker as worker_mod
 
@@ -1718,9 +1719,9 @@ def test_worker_ready_timeout_returns_nonzero_and_logs(monkeypatch, capsys) -> N
         time_mod.sleep(0.05)
 
     monkeypatch.setattr(worker_mod, "_worker_thread", slow_unready_worker)
-    assert worker_mod.main() == 1
-    captured = capsys.readouterr()
-    assert "timed out" in captured.out
+    with caplog.at_level("ERROR"):
+        assert worker_mod.main() == 1
+    assert "timed out" in caplog.text
 
 
 async def test_drain_inflight_waits_then_cancels_on_timeout(caplog) -> None:

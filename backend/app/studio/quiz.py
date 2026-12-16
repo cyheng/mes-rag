@@ -9,8 +9,9 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from app.core.config import AppSettings, get_settings
-from app.core.db import db_connection, run_db
-from app.gateway.model_gateway import ModelGateway
+from app.core.db import run_db
+from app.llm_gateway.model_gateway import ModelGateway
+from app.repositories import note_repository as note_repo
 from app.rag.engine import RAGEngine
 from app.rag.guard import ensure_topic_allowed, neutralize_tags, sanitize_reference
 from app.rag.models import ScopeFilter
@@ -133,20 +134,17 @@ async def generate_quiz(
         content_md = "\n".join(md_lines)
         stored_json = {**payload_dict, "citations": citations}
 
-        def _insert_quiz() -> tuple[str, Any]:
-            with db_connection(settings.psycopg_dsn, autocommit=True) as conn:
-                with conn.cursor() as cur:
-                    cur.execute(
-                        """
-                        INSERT INTO notes (notebook_id, title, note_type, content_md, structured_json, source_doc_ids)
-                        VALUES (%s, %s, 'quiz', %s, %s::jsonb, %s::uuid[])
-                        RETURNING id::text, created_at;
-                        """,
-                        (notebook_id, payload.title, content_md, json.dumps(stored_json, ensure_ascii=False), doc_ids),
-                    )
-                    return cur.fetchone()
-
-        note_id, created_at = await run_db(_insert_quiz)
+        note_id, created_at = await run_db(
+            note_repo.create_note,
+            settings.psycopg_dsn,
+            notebook_id=notebook_id,
+            title=payload.title,
+            note_type="quiz",
+            content_md=content_md,
+            structured_json=stored_json,
+            mermaid_code=None,
+            source_doc_ids=doc_ids,
+        )
 
         return {
             "id": note_id,

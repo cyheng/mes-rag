@@ -26,245 +26,30 @@ import threading
 from typing import Any, Callable
 
 from app.core.config import AppSettings, get_settings
-from app.feishu.service import IncomingCardAction, IncomingFeishuMessage
+from app.core.logging import get_logger, setup_logging
 from app.feishu.status import write_feishu_worker_status
+from app.workers.feishu_events import (
+    DRAIN_CANCEL_GRACE_SEC,
+    DRAIN_INFLIGHT_TIMEOUT_SEC,
+    _build_card_response,
+    _drain_inflight,
+    extract_card_action,
+    extract_chat_entered,
+    extract_message_event,
+    make_card_action_callback,
+    make_chat_entered_callback,
+    make_message_callback,
+    probe_lark_connection,
+    submit_to_worker,
+)
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 HEARTBEAT_INTERVAL_SEC = 10.0
 HEARTBEAT_TTL_SEC = 35
 READY_WAIT_TIMEOUT_SEC = 60.0
-DRAIN_INFLIGHT_TIMEOUT_SEC = 15.0
-DRAIN_CANCEL_GRACE_SEC = 1.0
 WS_SHUTDOWN_TIMEOUT_SEC = 2.0
 WORKER_JOIN_TIMEOUT_SEC = DRAIN_INFLIGHT_TIMEOUT_SEC + DRAIN_CANCEL_GRACE_SEC + 5.0
-
-
-def _get(obj: Any, name: str, default: Any = None) -> Any:
-    if obj is None:
-        return default
-    if isinstance(obj, dict):
-        return obj.get(name, default)
-    return getattr(obj, name, default)
-
-
-def _parse_value_dict(value: Any) -> dict[str, Any]:
-    if isinstance(value, dict):
-        return value
-    if isinstance(value, str):
-        try:
-            parsed = json.loads(value)
-            if isinstance(parsed, dict):
-                return parsed
-        except Exception:
-            pass
-    return {}
-
-
-def extract_message_event(data: Any) -> IncomingFeishuMessage:
-    event = _get(data, "event")
-    header = _get(data, "header")
-    message = _get(event, "message")
-    sender = _get(event, "sender")
-    sender_id = _get(sender, "sender_id")
-    open_id = str(_get(sender_id, "open_id") or _get(event, "open_id") or "")
-    chat_id = str(_get(message, "chat_id") or _get(event, "chat_id") or "")
-    chat_type = str(_get(message, "chat_type") or _get(event, "chat_type") or "")
-    msg_type = str(_get(message, "message_type") or _get(message, "msg_type") or "")
-    content = _get(message, "content")
-    if not isinstance(content, str):
-        content = json.dumps(content or {}, ensure_ascii=False)
-    return IncomingFeishuMessage(
-        event_id=str(_get(header, "event_id") or _get(data, "event_id") or ""),
-        message_id=str(_get(message, "message_id") or ""),
-        chat_id=chat_id,
-        open_id=open_id,
-        chat_type=chat_type,
-        msg_type=msg_type,
-        content=content,
-    )
-
-
-def extract_card_action(data: Any) -> IncomingCardAction:
-    event = _get(data, "event")
-    header = _get(data, "header")
-    operator = _get(event, "operator")
-    action = _get(event, "action")
-    context = _get(event, "context")
-    open_id = str(_get(operator, "open_id") or "")
-    chat_id = str(_get(context, "open_chat_id") or _get(event, "open_chat_id") or "")
-    card_message_id = str(_get(context, "open_message_id") or _get(event, "open_message_id") or "")
-    value = _parse_value_dict(_get(action, "value"))
-    return IncomingCardAction(
-        open_id=open_id,
-        chat_id=chat_id,
-        action_value=value,
-        card_message_id=card_message_id,
-        event_id=str(_get(header, "event_id") or _get(data, "event_id") or ""),
-    )
-
-
-def extract_chat_entered(data: Any) -> tuple[str, str]:
-    event = _get(data, "event")
-    chat_id = str(_get(event, "chat_id") or "")
-    operator_id = _get(event, "operator_id")
-    open_id = str(_get(operator_id, "open_id") or _get(event, "open_id") or "")
-    return open_id, chat_id
-
-
-def probe_lark_connection(ws_client: Any) -> tuple[str, str]:
-    """Map lark.ws.Client internal connection state to a heartbeat status."""
-    if ws_client is None:
-        return "error", "websocket client not initialized"
-    conn = getattr(ws_client, "_conn", None)
-    if conn is None:
-        return "reconnecting", "websocket not connected"
-    closed_attr = getattr(conn, "closed", None)
-    if closed_attr is True:
-        return "reconnecting", "websocket closed"
-    state_attr = getattr(conn, "state", None)
-    if state_attr is not None:
-        name = str(getattr(state_attr, "name", state_attr)).upper()
-        if name == "CONNECTING":
-            return "reconnecting", "websocket connecting"
-        if name in ("CLOSED", "CLOSING"):
-            return "reconnecting", "websocket closed"
-    close_code = getattr(conn, "close_code", None)
-    if close_code is not None:
-        return "reconnecting", "websocket closed"
-    return "connected", ""
-
-
-def submit_to_worker(
-    state: dict[str, Any],
-    coro_factory: Callable[[Any], Any],
-) -> Any:
-    loop = state.get("loop")
-    service = state.get("service")
-    if loop is None or service is None or not getattr(loop, "is_running", lambda: False)():
-        logger.warning("Feishu worker loop/service not ready; event dropped")
-        return None
-    try:
-        coro = coro_factory(service)
-        fut = asyncio.run_coroutine_threadsafe(coro, loop)
-        lock = state.get("inflight_lock")
-        if lock is None:
-            lock = threading.Lock()
-            state["inflight_lock"] = lock
-            state["inflight"] = set()
-        inflight = state["inflight"]
-        with lock:
-            inflight.add(fut)
-
-        def _done(f: Any) -> None:
-            with lock:
-                inflight.discard(f)
-            try:
-                if f.cancelled():
-                    return
-                exc = f.exception()
-                if exc is not None:
-                    logger.warning("Feishu callback coroutine failed: %s", type(exc).__name__)
-            except Exception:
-                pass
-
-        fut.add_done_callback(_done)
-        return fut
-    except Exception as exc:
-        logger.warning("Feishu callback submit failed: %s", type(exc).__name__)
-        return None
-
-
-async def _drain_inflight(state: dict[str, Any], timeout_sec: float = DRAIN_INFLIGHT_TIMEOUT_SEC) -> None:
-    """Wait for submitted event handlers to finish before closing shared resources."""
-    lock = state.get("inflight_lock")
-    if lock is None:
-        return
-    with lock:
-        pending = list(state.get("inflight", ()))
-    if not pending:
-        return
-    loop = asyncio.get_running_loop()
-    waiters: dict[asyncio.Future[Any], Any] = {}
-    for future in pending:
-        if isinstance(future, asyncio.Future):
-            waiters[asyncio.ensure_future(future, loop=loop)] = future
-        else:
-            waiters[asyncio.wrap_future(future, loop=loop)] = future
-    done, still = await asyncio.wait(waiters.keys(), timeout=timeout_sec)
-    for waiter in done:
-        try:
-            waiter.result()
-        except Exception:
-            pass
-    if still:
-        logger.warning(
-            "Feishu worker shutdown timed out after %.1fs with %d in-flight event(s); cancelling them",
-            timeout_sec,
-            len(still),
-        )
-        for waiter in still:
-            try:
-                waiters[waiter].cancel()
-            except Exception:
-                pass
-        # Give cancelled handlers a brief moment to run finally blocks (e.g. release Redis user locks)
-        # before Redis/DB pools are closed.
-        try:
-            done_after_cancel, _ = await asyncio.wait(still, timeout=DRAIN_CANCEL_GRACE_SEC)
-            for waiter in done_after_cancel:
-                try:
-                    waiter.result()
-                except BaseException:
-                    pass
-        except Exception:
-            pass
-
-
-def make_message_callback(submit: Callable[[Callable[[Any], Any]], Any]) -> Callable[[Any], None]:
-    def _callback(data: Any) -> None:
-        try:
-            msg = extract_message_event(data)
-        except Exception as exc:
-            logger.warning("Feishu message event parse failed: %s", type(exc).__name__)
-            return
-        submit(lambda service: service.handle_message_event(msg))
-
-    return _callback
-
-
-def make_chat_entered_callback(submit: Callable[[Callable[[Any], Any]], Any]) -> Callable[[Any], None]:
-    def _callback(data: Any) -> None:
-        try:
-            open_id, chat_id = extract_chat_entered(data)
-        except Exception as exc:
-            logger.warning("Feishu chat entered parse failed: %s", type(exc).__name__)
-            return
-        submit(lambda service: service.handle_p2p_chat_entered(open_id, chat_id))
-
-    return _callback
-
-
-def _build_card_response() -> Any:
-    try:
-        from lark_oapi.event.callback.model.p2_card_action_trigger import P2CardActionTriggerResponse
-
-        return P2CardActionTriggerResponse({"toast": {"type": "info", "content": "正在处理"}})
-    except Exception:
-        return {"toast": {"type": "info", "content": "正在处理"}}
-
-
-def make_card_action_callback(submit: Callable[[Callable[[Any], Any]], Any]) -> Callable[[Any], Any]:
-    def _callback(data: Any) -> Any:
-        try:
-            action = extract_card_action(data)
-        except Exception as exc:
-            logger.warning("Feishu card action parse failed: %s", type(exc).__name__)
-            return _build_card_response()
-        submit(lambda service: service.handle_card_action(action))
-        return _build_card_response()
-
-    return _callback
 
 
 async def _write_fatal_error_status(redis_client: Any, state: dict[str, Any]) -> None:
@@ -309,7 +94,7 @@ async def _worker_main(settings: AppSettings, state: dict[str, Any]) -> None:
     from app.feishu.client import LarkApiClient
     from app.feishu.service import FeishuBotService
     from app.feishu.store import FeishuStore
-    from app.gateway.model_gateway import ModelGateway
+    from app.llm_gateway.model_gateway import ModelGateway
     from app.rag.engine import RAGEngine
 
     redis_client = aioredis.from_url(settings.redis_url, decode_responses=True)
@@ -346,24 +131,26 @@ async def _worker_main(settings: AppSettings, state: dict[str, Any]) -> None:
             heartbeat_task.cancel()
             try:
                 await heartbeat_task
-            except (asyncio.CancelledError, Exception):
-                pass
+            except asyncio.CancelledError:
+                logger.debug("Feishu heartbeat task cancelled")
+            except Exception as exc:
+                logger.debug("Feishu heartbeat task ended with error: %s", exc)
         await _drain_inflight(state, DRAIN_INFLIGHT_TIMEOUT_SEC)
         if state.get("fatal_error"):
             await _write_fatal_error_status(redis_client, state)
         if gateway is not None:
             try:
                 await gateway.close()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Closing Feishu worker ModelGateway failed: %s", exc)
         try:
             await redis_client.aclose()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Closing Feishu worker Redis client failed: %s", exc)
         try:
             await aclose_db_pool()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Closing Feishu worker DB pool failed: %s", exc)
 
 
 def _worker_thread(settings: AppSettings, state: dict[str, Any]) -> None:
@@ -375,12 +162,12 @@ def _worker_thread(settings: AppSettings, state: dict[str, Any]) -> None:
     finally:
         try:
             loop.run_until_complete(loop.shutdown_asyncgens())
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Feishu worker asyncgen shutdown failed: %s", exc)
         try:
             loop.close()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Feishu worker event loop close failed: %s", exc)
 
 
 def _stop_worker(state: dict[str, Any]) -> None:
@@ -392,8 +179,8 @@ def _stop_worker(state: dict[str, Any]) -> None:
     if loop is not None and stop_event is not None:
         try:
             loop.call_soon_threadsafe(stop_event.set)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Feishu worker stop signal scheduling failed: %s", exc)
 
 
 async def _write_missing_cred_error(settings: AppSettings) -> None:
@@ -408,14 +195,14 @@ async def _write_missing_cred_error(settings: AppSettings) -> None:
             socket_timeout=1.0,
         )
         await write_feishu_worker_status(client, "error", "missing feishu credentials")
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Writing missing Feishu credentials status failed: %s", exc)
     finally:
         if client is not None:
             try:
                 await client.aclose()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Closing temporary Feishu status Redis client failed: %s", exc)
 
 
 def _install_signal_handlers(stop_cb: Callable[[], None]) -> None:
@@ -434,8 +221,8 @@ def _install_signal_handlers(stop_cb: Callable[[], None]) -> None:
             continue
         try:
             signal.signal(sig, _handler)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Skipping signal handler registration for %s: %s", sig_name, exc)
 
 
 def _configure_logging() -> None:
@@ -493,8 +280,8 @@ def _shutdown_ws_runtime(
                             timeout=WS_SHUTDOWN_TIMEOUT_SEC,
                         )
                     )
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Feishu WS pending task cleanup timed out or failed: %s", exc)
             if ws_client is not None and getattr(ws_client, "_conn", None) is not None:
                 disconnect = getattr(ws_client, "_disconnect", None)
                 if callable(disconnect):
@@ -502,37 +289,38 @@ def _shutdown_ws_runtime(
                         ws_loop.run_until_complete(
                             asyncio.wait_for(disconnect(), timeout=WS_SHUTDOWN_TIMEOUT_SEC)
                         )
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logger.debug("Feishu WS disconnect during shutdown failed: %s", exc)
             try:
                 ws_loop.run_until_complete(ws_loop.shutdown_asyncgens())
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Feishu WS asyncgen shutdown failed: %s", exc)
             ws_loop.close()
     finally:
         if lark_ws_client_mod is not None and prev_ws_mod_loop is not ws_loop:
             try:
                 if prev_ws_mod_loop is not None and not prev_ws_mod_loop.is_closed():
                     lark_ws_client_mod.loop = prev_ws_mod_loop
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Restoring previous lark_oapi WS loop failed: %s", exc)
         try:
             asyncio.set_event_loop(None)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Clearing main-thread event loop failed: %s", exc)
 
 
 def main() -> int:
+    setup_logging()
     settings = get_settings()
     if not settings.feishu_enabled:
-        print("[INFO] FEISHU_ENABLED is false, skipping feishu_worker startup.")
+        logger.info("FEISHU_ENABLED is false, skipping feishu_worker startup.")
         return 0
     if not settings.feishu_app_id or not settings.feishu_app_secret:
-        print("[WARN] FEISHU_ENABLED=true but credentials missing, skipping startup.")
+        logger.warning("FEISHU_ENABLED=true but credentials missing, skipping startup.")
         try:
             asyncio.run(_write_missing_cred_error(settings))
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Failed to record missing-cred status: %s", exc)
         return 1
 
     _configure_logging()
@@ -556,12 +344,12 @@ def main() -> int:
     try:
         worker_thread.start()
         if not state["ready"].wait(timeout=READY_WAIT_TIMEOUT_SEC):
-            print(f"[ERROR] feishu_worker init timed out after {READY_WAIT_TIMEOUT_SEC:.0f}s; exiting.")
+            logger.error("feishu_worker init timed out after %.0fs; exiting.", READY_WAIT_TIMEOUT_SEC)
             _stop_worker(state)
             worker_thread.join(timeout=5.0)
             return 1
         if state.get("fatal_error") and state.get("service") is None:
-            print(f"[ERROR] feishu_worker init failed: {state.get('fatal_error')}")
+            logger.error("feishu_worker init failed: %s", state.get("fatal_error"))
             _stop_worker(state)
             worker_thread.join(timeout=5.0)
             return 1
@@ -601,7 +389,7 @@ def main() -> int:
         except Exception as exc:
             exit_code = 1
             state["fatal_error"] = type(exc).__name__
-            print(f"[WARN] feishu_worker websocket stopped with error: {type(exc).__name__}")
+            logger.warning("feishu_worker websocket stopped with error: %s", type(exc).__name__)
             _request_stop()
         finally:
             _stop_worker(state)

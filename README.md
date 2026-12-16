@@ -143,8 +143,8 @@ ParadeDB 在单个 PostgreSQL 实例里同时存业务表、中文全文索引�
 - 资料缺口拒答题（7 题）：2 题域外提问，5 题替换为相近型号、缺少报价或跨行业协议，测试系统是否如实提示缺口
 
 评测分两步跑：
-1. 先跑 `backend/scripts/calibrate_rerank.py`，对比 21 道可答题和 7 道拒答题的 Rerank Top-1 分数，标定各模型的拒答线（Cohere 设为 `0.35`，`bge-reranker-v2-m3` 设为 `0.065`）；高分近似题交给后面的型号与原话核对环节处理。
-2. 再跑 `backend/scripts/eval_ablation.py`，在全库搜索下依次对比纯向量、纯全文、混合检索、混合加 Rerank 四组效果。检索层按标注的片段 ID 和页码算 `Recall@5` 与 `MRR`；生成层检查要点覆盖率、忠实度、拒答准确率和 P95 耗时。
+1. 先跑 `backend/scripts/eval/calibrate_rerank.py`，对比 21 道可答题和 7 道拒答题的 Rerank Top-1 分数，标定各模型的拒答线（Cohere 设为 `0.35`，`bge-reranker-v2-m3` 设为 `0.065`）；高分近似题交给后面的型号与原话核对环节处理。
+2. 再跑 `backend/scripts/eval/eval_ablation.py`，在全库搜索下依次对比纯向量、纯全文、混合检索、混合加 Rerank 四组效果。检索层按标注的片段 ID 和页码算 `Recall@5` 与 `MRR`；生成层检查要点覆盖率、忠实度、拒答准确率和 P95 耗时。
 
 <p align="center">
   <img src="doc/assets/benchmark-charts.png" alt="关键实测对比" width="100%" />
@@ -179,9 +179,9 @@ docker compose up -d
 # 2. 初始化后端依赖并建表
 cd backend
 uv sync
-uv run python scripts/init_db.py
+uv run python scripts/setup/init_db.py
 # 可选：导入 2 份内置脱敏示例文档快速体验
-uv run python scripts/seed_public_demo.py
+uv run python scripts/setup/seed_public_demo.py
 
 # 3. 构建前端并启动后端（自动托管 frontend/dist）
 cd ../frontend && npm install && npm run build
@@ -196,6 +196,6 @@ cd backend && uv run python -u -m app.workers.feishu_worker
 ```bash
 cd backend
 uv run pytest -v                              # 运行单元测试
-uv run python scripts/calibrate_rerank.py     # 标定当前重排模型的拒答阈值
-uv run python scripts/eval_ablation.py        # 运行四组检索消融与生成评测
+uv run python scripts/eval/calibrate_rerank.py     # 标定当前重排模型的拒答阈值
+uv run python scripts/eval/eval_ablation.py        # 运行四组检索消融与生成评测
 ```

@@ -48,7 +48,7 @@ services:
     depends_on:
       paradedb:
         condition: service_healthy
-    command: ["python", "scripts/init_db.py"]
+    command: ["python", "scripts/setup/init_db.py"]
     restart: "no"
 
   backend:

@@ -13,7 +13,7 @@ from openai import BadRequestError
 
 from app.core.config import get_settings
 from app.core.storage import StorageManager
-from app.gateway.model_gateway import ModelGateway
+from app.llm_gateway.model_gateway import ModelGateway
 from app.ingestion.pipeline import normalize_doc_key
 from app.ingestion.renderer import PageRenderer
 

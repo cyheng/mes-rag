@@ -10,7 +10,11 @@ from typing import Any
 import psycopg
 import pytest
 
+import app.api.chat as chat_mod
+import app.api.feedback as feedback_mod
 import app.main as main_mod
+import app.repositories.chat_repository as chat_repo
+import app.repositories.feedback_repository as feedback_repo
 
 
 class _OldSchemaCursor:
@@ -119,28 +123,29 @@ class _OldSchemaDb:
 async def test_web_apis_fallback_when_source_column_missing(monkeypatch) -> None:
     db = _OldSchemaDb()
     settings = main_mod.get_settings().model_copy(update={"feishu_enabled": False})
-    monkeypatch.setattr(main_mod, "get_settings", lambda: settings)
-    monkeypatch.setattr(main_mod, "db_connection", db.connection)
+    monkeypatch.setattr(chat_repo, "db_connection", db.connection)
+    monkeypatch.setattr(feedback_repo, "db_connection", db.connection)
 
     async def fake_run_db(fn, *args, **kwargs):
         return fn(*args, **kwargs)
 
-    monkeypatch.setattr(main_mod, "run_db", fake_run_db)
+    monkeypatch.setattr(chat_mod, "run_db", fake_run_db)
+    monkeypatch.setattr(feedback_mod, "run_db", fake_run_db)
 
-    conv_res = await main_mod.list_conversations(notebook_id=None)
-    assert conv_res["conversations"][0]["id"] == "conv-old"
-    assert conv_res["conversations"][0]["source"] == "web"
+    conv_res = await chat_mod.list_conversations(notebook_id=None, settings=settings)
+    assert conv_res.conversations[0].id == "conv-old"
+    assert conv_res.conversations[0].source == "web"
 
-    fb_res = await main_mod.list_feedback(rating=None, reason_tag=None, source=None, limit=50)
-    assert fb_res["items"][0]["source"] == "web"
-    assert fb_res["summary"]["total"] == 2
-    assert fb_res["summary"]["by_source"] == [{"source": "web", "count": 2}]
+    fb_res = await feedback_mod.list_feedback(rating=None, reason_tag=None, source=None, limit=50, settings=settings)
+    assert fb_res.items[0].source == "web"
+    assert fb_res.summary.total == 2
+    assert [s.model_dump() for s in fb_res.summary.by_source] == [{"source": "web", "count": 2}]
 
-    fb_feishu = await main_mod.list_feedback(rating=None, reason_tag=None, source="feishu", limit=50)
-    assert fb_feishu["items"][0]["source"] == "web"
+    fb_feishu = await feedback_mod.list_feedback(rating=None, reason_tag=None, source="feishu", limit=50, settings=settings)
+    assert fb_feishu.items[0].source == "web"
     assert any("FALSE" in sql for sql, _ in db.executed)
 
-    export_res = await main_mod.export_feedback_eval_dataset(include_positive=False, source=None)
+    export_res = await feedback_mod.export_feedback_eval_dataset(include_positive=False, source=None, settings=settings)
     exported = json.loads(export_res.body)
     assert exported["items"][0]["badcase_meta"]["source"] == "web"
     assert db.rollbacks >= 3

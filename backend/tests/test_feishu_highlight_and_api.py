@@ -16,9 +16,14 @@ import pymupdf as fitz
 import pytest
 from fastapi import HTTPException
 
+import app.api.chat as chat_mod
+import app.api.feedback as feedback_mod
+import app.api.observability as obs_mod
 import app.feishu.highlight_image as highlight_mod
 import app.feishu.status as status_mod
 import app.main as main_mod
+import app.repositories.chat_repository as chat_repo
+import app.repositories.feedback_repository as feedback_repo
 from app.feishu.highlight_image import render_citation_highlight_image
 from app.feishu.status import get_feishu_worker_status
 
@@ -213,10 +218,9 @@ async def test_feishu_disabled_zero_redis_and_health_status(monkeypatch) -> None
     assert status["enabled"] is False
     assert status["status"] == "disabled"
 
-    monkeypatch.setattr(main_mod, "get_settings", lambda: disabled_settings)
-    health = await main_mod.health()
-    assert health["status"] == "ok"
-    assert health["feishu"]["status"] == "disabled"
+    health = await main_mod.health(settings=disabled_settings)
+    assert health.status == "ok"
+    assert health.feishu.status == "disabled"
 
 
 async def test_feishu_enabled_status_mapping(monkeypatch) -> None:
@@ -350,7 +354,8 @@ class _FakeCursor:
 
 
 def _patch_db(monkeypatch, fake_db: _FakeDb) -> None:
-    monkeypatch.setattr(main_mod, "db_connection", fake_db.connection)
+    monkeypatch.setattr(chat_repo, "db_connection", fake_db.connection)
+    monkeypatch.setattr(feedback_repo, "db_connection", fake_db.connection)
 
 
 async def test_observability_stats_feishu_status_disabled_and_enabled(monkeypatch) -> None:
@@ -366,17 +371,15 @@ async def test_observability_stats_feishu_status_disabled_and_enabled(monkeypatc
         disabled_from_url_calls.append(1)
         raise AssertionError("Redis must not be touched when Feishu is disabled")
 
-    monkeypatch.setattr(main_mod, "run_db", fake_run_db)
-    monkeypatch.setattr(main_mod, "get_settings", lambda: disabled_settings)
+    monkeypatch.setattr(obs_mod, "run_db", fake_run_db)
     monkeypatch.setattr(status_mod.aioredis, "from_url", fail_from_url)
 
-    disabled_res = await main_mod.observability_stats()
-    assert disabled_res["feishu"]["status"] == "disabled"
-    assert disabled_res["feishu"]["enabled"] is False
+    disabled_res = await obs_mod.observability_stats(settings=disabled_settings)
+    assert disabled_res.feishu.status == "disabled"
+    assert disabled_res.feishu.enabled is False
     assert disabled_from_url_calls == []
 
     enabled_settings = disabled_settings.model_copy(update={"feishu_enabled": True})
-    monkeypatch.setattr(main_mod, "get_settings", lambda: enabled_settings)
     fake_redis = _FakeRedisForStatus(json.dumps({"status": "connected", "updated_at": 123, "detail": ""}))
     enabled_from_url_calls: list[Any] = []
 
@@ -385,9 +388,9 @@ async def test_observability_stats_feishu_status_disabled_and_enabled(monkeypatc
         return fake_redis
 
     monkeypatch.setattr(status_mod.aioredis, "from_url", from_url)
-    enabled_res = await main_mod.observability_stats()
-    assert enabled_res["feishu"]["status"] == "connected"
-    assert enabled_res["feishu"]["enabled"] is True
+    enabled_res = await obs_mod.observability_stats(settings=enabled_settings)
+    assert enabled_res.feishu.status == "connected"
+    assert enabled_res.feishu.enabled is True
     assert len(enabled_from_url_calls) == 1
     assert fake_redis.closed is True
 
@@ -395,13 +398,14 @@ async def test_observability_stats_feishu_status_disabled_and_enabled(monkeypatc
 async def test_feedback_and_conversations_source_filter_compat(monkeypatch) -> None:
     fake_db = _FakeDb()
     _patch_db(monkeypatch, fake_db)
+    s = main_mod.get_settings()
 
-    conv_res = await main_mod.list_conversations(notebook_id=None)
-    assert conv_res["conversations"][0]["source"] == "feishu"
+    conv_res = await chat_mod.list_conversations(notebook_id=None, settings=s)
+    assert conv_res.conversations[0].source == "feishu"
 
-    fb_res = await main_mod.list_feedback(rating=None, reason_tag=None, source="feishu", limit=50)
-    assert fb_res["items"][0]["source"] == "feishu"
-    assert any(entry["source"] == "feishu" for entry in fb_res["summary"]["by_source"])
+    fb_res = await feedback_mod.list_feedback(rating=None, reason_tag=None, source="feishu", limit=50, settings=s)
+    assert fb_res.items[0].source == "feishu"
+    assert any(entry.source == "feishu" for entry in fb_res.summary.by_source)
     assert any("source = %s" in sql for sql, _ in fake_db.executed)
     assert any(
         "source = %s" in sql and isinstance(params, list) and "feishu" in params
@@ -409,18 +413,18 @@ async def test_feedback_and_conversations_source_filter_compat(monkeypatch) -> N
     )
 
     fake_db.export_source = "feishu"
-    export_res = await main_mod.export_feedback_eval_dataset(include_positive=False, source="feishu")
+    export_res = await feedback_mod.export_feedback_eval_dataset(include_positive=False, source="feishu", settings=s)
     export_body = json.loads(export_res.body)
     assert export_body["items"][0]["badcase_meta"]["source"] == "feishu"
 
     # Legacy call without source stays compatible and returns the row's source.
     fake_db.executed.clear()
     fake_db.export_source = "web"
-    legacy_res = await main_mod.export_feedback_eval_dataset(include_positive=False, source=None)
+    legacy_res = await feedback_mod.export_feedback_eval_dataset(include_positive=False, source=None, settings=s)
     legacy_body = json.loads(legacy_res.body)
     assert legacy_body["items"][0]["badcase_meta"]["source"] == "web"
     assert not any("source = %s" in sql for sql, _ in fake_db.executed)
 
     with pytest.raises(HTTPException) as exc_info:
-        await main_mod.list_feedback(rating=None, reason_tag=None, source="invalid", limit=50)
+        await feedback_mod.list_feedback(rating=None, reason_tag=None, source="invalid", limit=50, settings=s)
     assert exc_info.value.status_code == 400

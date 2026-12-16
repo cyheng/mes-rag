@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.core.config import get_settings
-from app.gateway.model_gateway import EmbedResult
+from app.llm_gateway.model_gateway import EmbedResult
 from app.rag.retriever import (
     ROUTED_DOC_BOOST,
     HybridRetriever,
@@ -279,7 +279,7 @@ async def test_hybrid_retriever_retrieve_routed_vs_non_routed_end_to_end() -> No
         yield _FakeConn(responses)
 
     with (
-        patch("app.rag.retriever.db_connection", side_effect=_fake_db),
+        patch("app.repositories.retrieval_repository.db_connection", side_effect=_fake_db),
         patch.object(retriever, "_detect_mentioned_docs", return_value=["docA", "docB"]),
     ):
         chunks, stats = await retriever.retrieve(query="对比方案A和方案B", top_k=10, rrf_k=60)
@@ -305,7 +305,7 @@ async def test_hybrid_retriever_retrieve_routed_vs_non_routed_end_to_end() -> No
         yield _FakeConn(single_responses)
 
     with (
-        patch("app.rag.retriever.db_connection", side_effect=_fake_db_single),
+        patch("app.repositories.retrieval_repository.db_connection", side_effect=_fake_db_single),
         patch.object(retriever, "_detect_mentioned_docs", return_value=[]),
     ):
         chunks_single, stats_single = await retriever.retrieve(query="MES 架构", top_k=5, rrf_k=60)

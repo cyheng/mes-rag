@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 import app.feishu.store as store_mod
+import app.repositories.feishu_repository as feishu_repo
 from app.core.config import get_settings
 from app.feishu.client import LarkApiClient
 from app.feishu.store import FeishuStore
@@ -298,7 +299,7 @@ class _ScriptedDb:
 
 
 def _patch_store_db(monkeypatch, db: _ScriptedDb) -> None:
-    monkeypatch.setattr(store_mod, "db_connection", db.connection)
+    monkeypatch.setattr(feishu_repo, "db_connection", db.connection)
 
     async def fake_run_db(fn, *args, **kwargs):
         return fn(*args, **kwargs)

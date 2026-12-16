@@ -10,8 +10,11 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from app.core.config import AppSettings, get_settings
-from app.core.db import db_connection, run_db
-from app.gateway.model_gateway import ModelGateway
+from app.core.db import run_db
+from app.core.logging import get_logger
+from app.llm_gateway.model_gateway import ModelGateway
+
+logger = get_logger(__name__)
 from app.rag.guard import neutralize_tags, sanitize_reference
 from app.rag.models import RetrievedChunk
 from app.studio.summarizer import build_document_skeleton
@@ -247,11 +250,7 @@ async def suggest_doc_flowchart_topics(
     own_gw = gateway is None
     gateway = gateway or ModelGateway(settings)
     try:
-        def _load() -> tuple[str, str]:
-            with db_connection(settings.psycopg_dsn) as conn:
-                return build_document_skeleton(conn, doc_id, max_chars=3600)
-
-        _, skeleton = await run_db(_load)
+        _, skeleton = await run_db(build_document_skeleton, settings.psycopg_dsn, doc_id, 3600)
         res = await gateway.chat(
             messages=[
                 {"role": "system", "content": FLOW_TOPICS_PROMPT},
@@ -272,8 +271,8 @@ async def suggest_doc_flowchart_topics(
                         s = str(item).strip().strip("《》\"' ")
                         if s and 3 <= len(s) <= 28 and s not in topics:
                             topics.append(s)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Failed to parse flowchart topics JSON: %s", exc)
         if not topics:
             topics = ["核心业务执行主流程", "关键系统集成交互流程", "质量检验与异常处理流程"]
         return topics[:4]
@@ -350,8 +349,8 @@ async def generate_mermaid_flowchart(
                         "citations": citations,
                         "fallback_markdown": None,
                     }
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Failed to parse flowchart topics JSON: %s", exc)
 
         # Layer 2 + Layer 3: Strict JSON Schema + Deterministic Compiler + Max 2 retries + Fallback
         last_err = ""

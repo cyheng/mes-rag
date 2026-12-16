@@ -7,13 +7,15 @@ from typing import Any
 
 from app.core.config import get_settings
 from app.core.db import aclose_db_pool, init_db_pool, run_db
-from app.gateway.model_gateway import ModelGateway
+from app.core.logging import setup_logging
+from app.llm_gateway.model_gateway import ModelGateway
 from app.ingestion.vlm_pipeline import backfill_document_vlm
 from app.studio.summarizer import generate_document_preview
 from app.workers.progress import emit_job_progress, get_arq_redis_settings, worker_health_key
 
 
 async def startup(ctx: dict[str, Any]) -> None:
+    setup_logging()
     settings = get_settings()
     await run_db(init_db_pool, settings.psycopg_dsn)
     ctx["settings"] = settings

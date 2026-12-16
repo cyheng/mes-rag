@@ -17,7 +17,7 @@ from app.feishu.vlm_query import (
     extract_question_from_image,
     normalize_image_to_data_url,
 )
-from app.gateway.model_gateway import ChatResult
+from app.llm_gateway.model_gateway import ChatResult
 
 
 def _png_bytes(mode: str = "RGBA", size: tuple[int, int] = (32, 16)) -> bytes:

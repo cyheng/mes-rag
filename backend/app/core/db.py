@@ -12,6 +12,9 @@ import psycopg
 from psycopg_pool import ConnectionPool
 
 from app.core.config import get_settings
+from app.core.logging import get_logger
+
+logger = get_logger(__name__)
 
 T = TypeVar("T")
 
@@ -39,8 +42,8 @@ def init_db_pool(
             # DSN changed: close old pool before creating a new one
             try:
                 _pool.close()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("Closing previous DB pool failed during DSN switch: %s", exc)
             _pool = None
 
         pool = ConnectionPool(
@@ -94,8 +97,8 @@ def db_connection(dsn: str | None = None, autocommit: bool = False) -> Iterator[
             finally:
                 try:
                     conn.autocommit = False
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Failed to reset autocommit on DB connection: %s", exc)
         else:
             yield conn
 

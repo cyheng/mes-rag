@@ -8,8 +8,9 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 from app.core.config import AppSettings, get_settings
-from app.core.db import db_connection, run_db
-from app.gateway.model_gateway import ModelGateway
+from app.core.db import run_db
+from app.llm_gateway.model_gateway import ModelGateway
+from app.repositories import note_repository as note_repo
 from app.rag.engine import RAGEngine
 from app.rag.guard import ensure_topic_allowed, neutralize_tags, sanitize_reference
 from app.rag.models import RetrievedChunk, ScopeFilter
@@ -89,24 +90,16 @@ def _insert_note_sync(
     structured_json: dict[str, Any],
     doc_ids: list[str],
 ) -> tuple[str, Any]:
-    with db_connection(dsn, autocommit=True) as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                INSERT INTO notes (notebook_id, title, note_type, content_md, structured_json, source_doc_ids)
-                VALUES (%s, %s, %s, %s, %s::jsonb, %s::uuid[])
-                RETURNING id::text, created_at;
-                """,
-                (
-                    notebook_id,
-                    title,
-                    template_type,
-                    content_md,
-                    json.dumps(structured_json, ensure_ascii=False),
-                    doc_ids,
-                ),
-            )
-            return cur.fetchone()
+    return note_repo.create_note(
+        dsn,
+        notebook_id=notebook_id,
+        title=title,
+        note_type=template_type,
+        content_md=content_md,
+        structured_json=structured_json,
+        mermaid_code=None,
+        source_doc_ids=doc_ids,
+    )
 
 
 async def generate_template_note(

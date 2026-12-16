@@ -10,6 +10,9 @@ from typing import Any, Literal
 import redis.asyncio as aioredis
 
 from app.core.config import AppSettings, get_settings
+from app.core.logging import get_logger
+
+logger = get_logger(__name__)
 
 FeishuStatusValue = Literal["disabled", "connected", "reconnecting", "error"]
 
@@ -57,8 +60,8 @@ async def get_feishu_worker_status(settings: AppSettings | None = None) -> dict[
         if client is not None:
             try:
                 await client.aclose()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Failed to close temporary Feishu status Redis client: %s", exc)
 
     if not raw:
         return {

@@ -6,8 +6,9 @@ import asyncio
 from pathlib import Path
 
 from app.core.config import AppSettings, get_settings
-from app.core.db import db_connection, run_db
+from app.core.db import run_db
 from app.ingestion.renderer import PageRenderer
+from app.repositories import document_repository as doc_repo
 
 
 class DocumentNotFoundError(FileNotFoundError):
@@ -31,16 +32,10 @@ def resolve_doc_source_file(
     settings: AppSettings | None = None,
 ) -> tuple[Path, str, str, str]:
     s = settings or get_settings()
-    with db_connection(s.psycopg_dsn) as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                "SELECT file_name, rel_path, source_abs_path, category FROM documents WHERE id = %s;",
-                (doc_id,),
-            )
-            row = cur.fetchone()
-            if not row:
-                raise DocumentNotFoundError(f"Document not found: {doc_id}")
-            fname, rel_path, abs_path, category = row
+    row = doc_repo.get_document_source_info(s.psycopg_dsn, doc_id)
+    if not row:
+        raise DocumentNotFoundError(f"Document not found: {doc_id}")
+    fname, rel_path, abs_path, category = row
 
     if abs_path and Path(abs_path).is_file():
         return Path(abs_path), fname, rel_path, category
@@ -102,16 +97,4 @@ def load_chunk_for_highlight(
     settings: AppSettings | None = None,
 ) -> tuple[str, int | None, int | None]:
     s = settings or get_settings()
-    with db_connection(s.psycopg_dsn) as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                "SELECT content, page_numbers, primary_page_no FROM chunks WHERE id = %s AND doc_id = %s;",
-                (chunk_id, doc_id),
-            )
-            row = cur.fetchone()
-            if not row:
-                return "", None, None
-            content, page_numbers, primary_page_no = row
-            p_start = min(page_numbers) if page_numbers else primary_page_no
-            p_end = max(page_numbers) if page_numbers else primary_page_no
-            return str(content or ""), p_start, p_end
+    return doc_repo.get_chunk_for_highlight(s.psycopg_dsn, doc_id, chunk_id)

@@ -13,12 +13,11 @@ import pymupdf as fitz
 from PIL import Image
 
 from app.core.config import AppSettings, get_settings
+from app.core.logging import get_logger
 from app.ingestion.highlighter import locate_and_highlight_pdf
 from app.ingestion.preview import ensure_preview_pdf, load_chunk_for_highlight
 
-import logging
-
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 MAX_FEISHU_UPLOAD_BYTES = 8_500_000  # below Feishu's 10MB hard limit with margin
 MAX_MARKDOWN_EXCERPT_CHARS = 600
@@ -138,8 +137,8 @@ async def render_citation_highlight_image(
                 p_start = c_start
             if c_end is not None:
                 p_end = c_end
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Fallback to citation snippet because chunk lookup failed (%s/%s): %s", doc_id, chunk_id, exc)
 
     try:
         res = await asyncio.wait_for(

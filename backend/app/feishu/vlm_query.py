@@ -6,7 +6,6 @@ import asyncio
 import base64
 import io
 import json
-import logging
 import re
 import warnings
 from dataclasses import dataclass
@@ -14,9 +13,10 @@ from typing import Any
 
 from PIL import Image, ImageOps
 
-from app.gateway.model_gateway import ModelGateway
+from app.core.logging import get_logger
+from app.llm_gateway.model_gateway import ModelGateway
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 MAX_USER_IMAGE_BYTES = 10 * 1024 * 1024  # 10 MB
 MAX_IMAGE_PIXELS = 40_000_000  # reject decompression bombs before any full decode
@@ -92,8 +92,8 @@ def _parse_json_object(text: str) -> dict[str, Any]:
         obj = json.loads(raw)
         if isinstance(obj, dict):
             return obj
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Direct JSON parse failed for VLM response; attempting substring fallback: %s", exc)
     start = raw.find("{")
     end = raw.rfind("}")
     if start >= 0 and end > start:
@@ -101,8 +101,8 @@ def _parse_json_object(text: str) -> dict[str, Any]:
             obj = json.loads(raw[start : end + 1])
             if isinstance(obj, dict):
                 return obj
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Fallback JSON parse failed for VLM response: %s", exc)
     return {}
 
 

@@ -19,8 +19,12 @@ import psutil
 import torch
 
 from app.core.config import AppSettings, get_settings
-from app.core.db import db_connection, run_db
-from app.gateway.model_gateway import ModelGateway, QuotaExceededError
+from app.core.db import run_db
+from app.core.logging import get_logger
+from app.llm_gateway.model_gateway import ModelGateway, QuotaExceededError
+from app.repositories import ingestion_repository as ingest_repo
+
+logger = get_logger(__name__)
 from app.ingestion.docling_parser import LocalDoclingParser
 from app.ingestion.postprocess import apply_postprocessing_and_chunk
 from app.ingestion.renderer import PageRenderer
@@ -179,8 +183,8 @@ class IngestionPipeline:
                 detail["progress_text"] = progress_text
             try:
                 await on_progress(stage, max(0.0, min(1.0, fraction)), detail)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Ingestion progress callback failed at stage %s: %s", stage, exc)
         if torch.cuda.is_available():
             torch.cuda.reset_peak_memory_stats()
         file_path = file_path.resolve()
@@ -191,116 +195,31 @@ class IngestionPipeline:
         timings: dict[str, Any] = {"size_mb": round(file_size / (1024 * 1024), 2)}
 
         # 1. SHA-256 dedup + Logical doc_key versioning (v1 -> v2 soft-archiving on atomic commit)
-        def _prepare_doc_row() -> tuple[str, bool, str, IngestResult | None]:
-            with db_connection(self.settings.psycopg_dsn) as conn:
-                with conn.cursor() as cur:
-                    cur.execute(
-                        "SELECT id, status, page_count, is_active FROM documents WHERE sha256 = %s;",
-                        (file_hash,),
-                    )
-                    row = cur.fetchone()
-                    if row:
-                        existing_id, existing_status, existing_pages, existing_active = (
-                            str(row[0]),
-                            row[1],
-                            row[2],
-                            bool(row[3]),
-                        )
-                        if existing_status in ("ready", "needs_vlm") and not force:
-                            if not existing_active:
-                                # Re-uploading a previously archived identical version reactivates it atomically
-                                cur.execute(
-                                    "UPDATE documents SET is_active = FALSE, updated_at = now() WHERE doc_key = %s AND id <> %s AND is_active = TRUE;",
-                                    (doc_key, existing_id),
-                                )
-                                cur.execute(
-                                    "UPDATE documents SET is_active = TRUE, updated_at = now() WHERE id = %s;",
-                                    (existing_id,),
-                                )
-                                conn.commit()
-                            return (
-                                existing_id,
-                                False,
-                                existing_status or "",
-                                IngestResult(
-                                    doc_id=existing_id,
-                                    file_name=file_path.name,
-                                    status="skipped",
-                                    page_count=existing_pages or 0,
-                                    elapsed_sec=round(time.perf_counter() - t0, 2),
-                                    timings=timings,
-                                ),
-                            )
-                        cur.execute(
-                            """
-                            UPDATE documents
-                            SET source_abs_path = %s, vlm_enabled = %s, vlm_budget_limit = %s,
-                                parser_provider = %s, error_message = NULL, updated_at = now()
-                            WHERE id = %s;
-                            """,
-                            (str(file_path), vlm_enabled, vlm_budget_limit, self.settings.parser.provider, existing_id),
-                        )
-                        if (existing_status or "") != "ready":
-                            cur.execute("UPDATE documents SET status = 'parsing' WHERE id = %s;", (existing_id,))
-                        conn.commit()
-                        return existing_id, True, existing_status or "", None
-
-                    # Check if another version with the same logical doc_key already exists
-                    cur.execute(
-                        """
-                        SELECT id::text, version
-                        FROM documents
-                        WHERE doc_key = %s
-                        ORDER BY is_active DESC, version DESC
-                        LIMIT 1;
-                        """,
-                        (doc_key,),
-                    )
-                    prev_ver = cur.fetchone()
-                    if prev_ver:
-                        supersedes_id = prev_ver[0]
-                        next_version = int(prev_ver[1] or 1) + 1
-                        # Stage new version with is_active = FALSE so existing v(n-1) stays searchable until atomic swap
-                        initial_active = False
-                    else:
-                        supersedes_id = None
-                        next_version = 1
-                        initial_active = True
-
-                    new_id = str(uuid.uuid4())
-                    cur.execute(
-                        """
-                        INSERT INTO documents (
-                            id, sha256, file_name, rel_path, source_abs_path, category, file_ext,
-                            file_size_bytes, status, vlm_enabled, vlm_budget_limit, parser_provider,
-                            doc_key, version, is_active, supersedes_doc_id
-                        )
-                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'parsing', %s, %s, %s, %s, %s, %s, %s);
-                        """,
-                        (
-                            new_id,
-                            file_hash,
-                            file_path.name,
-                            rel_str,
-                            str(file_path),
-                            category,
-                            file_path.suffix.lower(),
-                            file_size,
-                            vlm_enabled,
-                            vlm_budget_limit,
-                            self.settings.parser.provider,
-                            doc_key,
-                            next_version,
-                            initial_active,
-                            supersedes_id,
-                        ),
-                    )
-                    conn.commit()
-                    return new_id, False, "", None
-
-        doc_id, is_reingest, prev_status, skipped_res = await run_db(_prepare_doc_row)
-        if skipped_res is not None:
-            return skipped_res
+        doc_id, is_reingest, prev_status, skipped_pages = await run_db(
+            ingest_repo.prepare_document_row,
+            self.settings.psycopg_dsn,
+            file_hash=file_hash,
+            file_name=file_path.name,
+            rel_str=rel_str,
+            source_abs_path=str(file_path),
+            category=category,
+            file_ext=file_path.suffix.lower(),
+            file_size=file_size,
+            vlm_enabled=vlm_enabled,
+            vlm_budget_limit=vlm_budget_limit,
+            parser_provider=self.settings.parser.provider,
+            doc_key=doc_key,
+            force=force,
+        )
+        if skipped_pages is not None:
+            return IngestResult(
+                doc_id=doc_id,
+                file_name=file_path.name,
+                status="skipped",
+                page_count=skipped_pages,
+                elapsed_sec=round(time.perf_counter() - t0, 2),
+                timings=timings,
+            )
 
         try:
             # 2. Structural parse (in background thread so FastAPI event loop stays responsive)
@@ -345,7 +264,7 @@ class IngestionPipeline:
                     if dest_pdf.is_file() and dest_pdf.stat().st_size > 0:
                         cached_pdf = dest_pdf
                 except Exception as conv_err:
-                    print(f"[WARN] Office preview PDF generation skipped for {file_path.name}: {conv_err}")
+                    logger.warning("Office preview PDF generation skipped for %s: %s", file_path.name, conv_err)
 
             candidate_pages = [p.page_no for p in parsed.pages.values() if p.is_vlm_candidate]
             if render_all_candidates and candidate_pages and ext_lower in (".pdf", ".pptx"):
@@ -367,7 +286,7 @@ class IngestionPipeline:
                         pinfo.image_rel_path = str(hd_path.relative_to(self.settings.storage_root)).replace("\\", "/")
                         pinfo.thumb_rel_path = str(thumb_path.relative_to(self.settings.storage_root)).replace("\\", "/")
                 except Exception as render_err:
-                    print(f"[WARN] Page rendering skipped for {file_path.name}: {render_err}")
+                    logger.warning("Page rendering skipped for %s: %s", file_path.name, render_err)
             timings["render_sec"] = round(time.perf_counter() - t_render, 3)
             await _report("rendering", _span("rendering", 1.0))
 
@@ -481,66 +400,18 @@ class IngestionPipeline:
                 for ch, vec in zip(chunks, embed_res.vectors)
             ]
 
-            page_sql = """
-                INSERT INTO document_pages (
-                    doc_id, page_no, page_title, group_id, page_type, raw_char_count,
-                    is_vlm_candidate, vlm_triage_keep, vlm_triage_reason, vlm_parsed,
-                    thumb_rel_path, image_rel_path
-                )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s);
-            """
-            chunk_sql = """
-                INSERT INTO chunks (
-                    doc_id, chunk_index, chunk_type, content, code_tokens,
-                    section_path, locator_type, locator_label, page_numbers,
-                    primary_page_no, group_id, image_rel_path, category, metadata, embedding
-                )
-                VALUES (
-                    %s, %s, %s, %s, %s,
-                    %s, %s, %s, %s,
-                    %s, %s, %s, %s, %s::jsonb, %s::vector
-                );
-            """
-
-            def _commit_doc_atomic() -> None:
-                with db_connection(self.settings.psycopg_dsn) as conn:
-                    with conn.cursor() as cur:
-                        if is_reingest:
-                            # Atomic swap: remove old slices only inside the same commit transaction as new slices
-                            cur.execute("DELETE FROM document_pages WHERE doc_id = %s;", (doc_id,))
-                            cur.execute("DELETE FROM chunks WHERE doc_id = %s;", (doc_id,))
-                        if self.use_batch_db_insert:
-                            if page_rows:
-                                cur.executemany(page_sql, page_rows)
-                            if chunk_rows:
-                                cur.executemany(chunk_sql, chunk_rows)
-                        else:
-                            for row_p in page_rows:
-                                cur.execute(page_sql, row_p)
-                            for row_c in chunk_rows:
-                                cur.execute(chunk_sql, row_c)
-
-                        # Soft-archive any previous active version of the same doc_key atomically
-                        cur.execute(
-                            """
-                            UPDATE documents
-                            SET is_active = FALSE, updated_at = now()
-                            WHERE doc_key = %s AND id <> %s AND is_active = TRUE;
-                            """,
-                            (doc_key, doc_id),
-                        )
-                        cur.execute(
-                            """
-                            UPDATE documents
-                            SET page_count = %s, vlm_pages_used = %s, status = 'ready',
-                                is_active = TRUE, error_message = NULL, updated_at = now()
-                            WHERE id = %s;
-                            """,
-                            (parsed.page_count, vlm_used, doc_id),
-                        )
-                    conn.commit()
-
-            await run_db(_commit_doc_atomic)
+            await run_db(
+                ingest_repo.commit_ingested_document_atomic,
+                self.settings.psycopg_dsn,
+                doc_id=doc_id,
+                doc_key=doc_key,
+                is_reingest=is_reingest,
+                use_batch_db_insert=self.use_batch_db_insert,
+                page_rows=page_rows,
+                chunk_rows=chunk_rows,
+                page_count=parsed.page_count,
+                vlm_used=vlm_used,
+            )
             timings["db_sec"] = round(time.perf_counter() - t_db, 3)
 
             del parsed
@@ -565,15 +436,7 @@ class IngestionPipeline:
                 "embed_tokens": timings.get("embed_tokens", 0),
             }
 
-            def _save_metrics() -> None:
-                with db_connection(self.settings.psycopg_dsn, autocommit=True) as conn_m:
-                    with conn_m.cursor() as cur_m:
-                        cur_m.execute(
-                            "UPDATE documents SET ingest_metrics_json = %s::jsonb WHERE id = %s;",
-                            (json.dumps(metrics_payload, ensure_ascii=False), doc_id),
-                        )
-
-            await run_db(_save_metrics)
+            await run_db(ingest_repo.save_ingest_metrics, self.settings.psycopg_dsn, doc_id, metrics_payload)
             await _report("indexing", 1.0, f"写入 {len(chunks)} 切片")
 
             return IngestResult(
@@ -613,15 +476,10 @@ class IngestionPipeline:
         error_message: str | None = None,
         page_count: int | None = None,
     ) -> None:
-        with db_connection(self.settings.psycopg_dsn, autocommit=True) as conn:
-            with conn.cursor() as cur:
-                if page_count is not None:
-                    cur.execute(
-                        "UPDATE documents SET status = %s, error_message = %s, page_count = %s, updated_at = now() WHERE id = %s;",
-                        (status, error_message, page_count, doc_id),
-                    )
-                else:
-                    cur.execute(
-                        "UPDATE documents SET status = %s, error_message = %s, updated_at = now() WHERE id = %s;",
-                        (status, error_message, doc_id),
-                    )
+        ingest_repo.update_document_status(
+            self.settings.psycopg_dsn,
+            doc_id,
+            status,
+            error_message=error_message,
+            page_count=page_count,
+        )

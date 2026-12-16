@@ -12,7 +12,11 @@ from arq import create_pool
 from arq.connections import RedisSettings
 
 from app.core.config import AppSettings, get_settings
-from app.core.db import db_connection, run_db
+from app.core.db import run_db
+from app.core.logging import get_logger
+from app.repositories import task_repository as task_repo
+
+logger = get_logger(__name__)
 
 
 def worker_health_key(queue_name: str) -> str:
@@ -31,14 +35,12 @@ async def is_arq_worker_alive(queue_name: str, settings: AppSettings | None = No
     finally:
         try:
             await r.aclose()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Closing ARQ health-check Redis client failed: %s", exc)
 
 
 def _attach_arq_job_id_sync(dsn: str, job_id: str, arq_job_id: str) -> None:
-    with db_connection(dsn, autocommit=True) as conn:
-        with conn.cursor() as cur:
-            cur.execute("UPDATE async_jobs SET arq_job_id = %s WHERE id = %s;", (arq_job_id, job_id))
+    task_repo.set_arq_job_id(dsn, job_id, arq_job_id)
 
 
 async def try_enqueue_arq_job(
@@ -86,15 +88,14 @@ def create_job_record(
 ) -> str:
     s = settings or get_settings()
     job_id = str(uuid.uuid4())
-    with db_connection(s.psycopg_dsn, autocommit=True) as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                INSERT INTO async_jobs (id, queue_name, job_type, target_id, status, stage, progress_pct, detail_json)
-                VALUES (%s, %s, %s, %s, 'queued', 'queued', 0, %s::jsonb);
-                """,
-                (job_id, queue_name, job_type, target_id, json.dumps(detail or {}, ensure_ascii=False)),
-            )
+    task_repo.create_job_record(
+        s.psycopg_dsn,
+        job_id=job_id,
+        queue_name=queue_name,
+        job_type=job_type,
+        target_id=target_id,
+        detail=detail or {},
+    )
     return job_id
 
 
@@ -117,28 +118,15 @@ def _update_job_record_sync(
     detail: dict[str, Any],
     error_message: str | None,
 ) -> None:
-    with db_connection(dsn, autocommit=True) as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                UPDATE async_jobs
-                SET status = %s,
-                    stage = %s,
-                    progress_pct = %s,
-                    detail_json = COALESCE(detail_json, '{}'::jsonb) || %s::jsonb,
-                    error_message = %s,
-                    updated_at = now()
-                WHERE id = %s;
-                """,
-                (
-                    status,
-                    stage,
-                    progress_pct,
-                    json.dumps(detail, ensure_ascii=False),
-                    error_message,
-                    job_id,
-                ),
-            )
+    task_repo.update_job_record(
+        dsn,
+        job_id=job_id,
+        status=status,
+        stage=stage,
+        progress_pct=progress_pct,
+        detail=detail,
+        error_message=error_message,
+    )
 
 
 async def emit_job_progress(
@@ -168,8 +156,8 @@ async def emit_job_progress(
             await r.publish(f"job_events:{job_id}", json.dumps(payload, ensure_ascii=False))
         finally:
             await r.aclose()
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Publishing job progress event to Redis failed (job=%s): %s", job_id, exc)
 
 
 class JobProgressReporter:
@@ -229,7 +217,7 @@ class JobProgressReporter:
                 self._pending = None
                 try:
                     await self._emit(self.job_id, "running", st, p, d, settings=self.settings)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("JobProgressReporter emit failed (job=%s, stage=%s): %s", self.job_id, st, exc)
         finally:
             self._flushing = False

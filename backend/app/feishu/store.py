@@ -3,16 +3,16 @@
 from __future__ import annotations
 
 import hashlib
-import json
-import logging
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from app.core.config import AppSettings, get_settings
-from app.core.db import db_connection, run_db
+from app.core.db import run_db
+from app.core.logging import get_logger
+from app.repositories import feishu_repository as feishu_repo
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 EVT_TTL_SEC = 600
 LOCK_TTL_SEC = 90
@@ -120,8 +120,8 @@ class FeishuStore:
         try:
             key = f"feishu:img:{doc_id}:{chunk_id}:{qhash}"
             await self.redis.set(key, image_key, ex=IMG_CACHE_TTL_SEC)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Failed to cache Feishu highlight image key: %s", exc)
 
     async def get_cached_page_image_key(self, doc_id: str, page_no: int) -> str | None:
         if self.redis is None or not doc_id or page_no < 1:
@@ -137,8 +137,8 @@ class FeishuStore:
             return
         try:
             await self.redis.set(f"feishu:page_img:{doc_id}:{page_no}", image_key, ex=IMG_CACHE_TTL_SEC)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Failed to cache Feishu page image key: %s", exc)
 
     async def get_cached_doc_pages(self, doc_id: str) -> int:
         if self.redis is None or not doc_id:
@@ -154,50 +154,15 @@ class FeishuStore:
             return
         try:
             await self.redis.set(f"feishu:doc_pages:{doc_id}", str(total_pages), ex=IMG_CACHE_TTL_SEC)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Failed to cache Feishu doc page count: %s", exc)
 
     # ---------------- Session management ----------------
     async def get_active_conversation(self, open_id: str) -> dict[str, Any] | None:
-        dsn = self.settings.psycopg_dsn
-
-        def _q() -> dict[str, Any] | None:
-            with db_connection(dsn) as conn:
-                with conn.cursor() as cur:
-                    cur.execute(
-                        """
-                        SELECT id::text, updated_at
-                        FROM conversations
-                        WHERE source = 'feishu' AND external_user_id = %s
-                        ORDER BY updated_at DESC
-                        LIMIT 1;
-                        """,
-                        (open_id,),
-                    )
-                    row = cur.fetchone()
-                    if not row:
-                        return None
-                    return {"id": row[0], "updated_at": row[1]}
-
-        return await run_db(_q)
+        return await run_db(feishu_repo.get_active_conversation, self.settings.psycopg_dsn, open_id)
 
     async def create_conversation(self, open_id: str, chat_id: str, title: str = "新对话") -> str:
-        dsn = self.settings.psycopg_dsn
-
-        def _q() -> str:
-            with db_connection(dsn, autocommit=True) as conn:
-                with conn.cursor() as cur:
-                    cur.execute(
-                        """
-                        INSERT INTO conversations (title, scope_filter, source, external_user_id, external_chat_id)
-                        VALUES (%s, '{"mode": "all"}'::jsonb, 'feishu', %s, %s)
-                        RETURNING id::text;
-                        """,
-                        (title, open_id, chat_id),
-                    )
-                    return str(cur.fetchone()[0])
-
-        return await run_db(_q)
+        return await run_db(feishu_repo.create_conversation, self.settings.psycopg_dsn, open_id, chat_id, title)
 
     async def get_or_create_conversation(
         self, open_id: str, chat_id: str, timeout_min: int | None = None
@@ -220,39 +185,10 @@ class FeishuStore:
         return await self.create_conversation(open_id, chat_id)
 
     async def user_has_conversation(self, open_id: str) -> bool:
-        dsn = self.settings.psycopg_dsn
-
-        def _q() -> bool:
-            with db_connection(dsn) as conn:
-                with conn.cursor() as cur:
-                    cur.execute(
-                        "SELECT 1 FROM conversations WHERE source = 'feishu' AND external_user_id = %s LIMIT 1;",
-                        (open_id,),
-                    )
-                    return cur.fetchone() is not None
-
-        return await run_db(_q)
+        return await run_db(feishu_repo.user_has_conversation, self.settings.psycopg_dsn, open_id)
 
     async def get_history(self, conversation_id: str, limit: int = 6) -> list[dict[str, str]]:
-        dsn = self.settings.psycopg_dsn
-
-        def _q() -> list[dict[str, str]]:
-            with db_connection(dsn) as conn:
-                with conn.cursor() as cur:
-                    cur.execute(
-                        """
-                        SELECT role, content
-                        FROM messages
-                        WHERE conversation_id = %s AND role IN ('user', 'assistant')
-                        ORDER BY created_at DESC, CASE WHEN role = 'assistant' THEN 0 ELSE 1 END ASC
-                        LIMIT %s;
-                        """,
-                        (conversation_id, limit),
-                    )
-                    rows = cur.fetchall()
-            return [{"role": str(r[0]), "content": str(r[1] or "")} for r in reversed(rows)]
-
-        return await run_db(_q)
+        return await run_db(feishu_repo.get_history, self.settings.psycopg_dsn, conversation_id, limit)
 
     # ---------------- QA persistence ----------------
     async def persist_qa_turn(
@@ -263,141 +199,30 @@ class FeishuStore:
         done_payload: dict[str, Any],
         feishu_meta: dict[str, Any] | None = None,
     ) -> str:
-        dsn = self.settings.psycopg_dsn
         diagnostics = dict(done_payload.get("diagnostics") or {})
         if feishu_meta is not None:
             diagnostics["feishu"] = feishu_meta
-        answer = str(done_payload.get("answer") or "")
-        rewritten = done_payload.get("rewritten_query")
-        rejected = bool(done_payload.get("rejected", False))
-        reject_stage = done_payload.get("reject_stage")
-        citations = done_payload.get("citations") or []
-
-        def _q() -> str:
-            with db_connection(dsn) as conn:
-                with conn.cursor() as cur:
-                    cur.execute(
-                        "INSERT INTO messages (conversation_id, role, content) VALUES (%s, 'user', %s);",
-                        (conversation_id, question),
-                    )
-                    cur.execute(
-                        """
-                        INSERT INTO messages (
-                            conversation_id, role, content, rewritten_query,
-                            rejected, reject_stage, citations_json, diagnostics_json
-                        )
-                        VALUES (%s, 'assistant', %s, %s, %s, %s, %s::jsonb, %s::jsonb)
-                        RETURNING id::text;
-                        """,
-                        (
-                            conversation_id,
-                            answer,
-                            rewritten,
-                            rejected,
-                            reject_stage,
-                            json.dumps(citations, ensure_ascii=False),
-                            json.dumps(diagnostics, ensure_ascii=False),
-                        ),
-                    )
-                    asst_id = str(cur.fetchone()[0])
-                    cur.execute(
-                        """
-                        UPDATE conversations
-                        SET title = CASE WHEN title = '新对话' THEN %s ELSE title END,
-                            updated_at = now()
-                        WHERE id = %s;
-                        """,
-                        (question[:40], conversation_id),
-                    )
-                conn.commit()
-                return asst_id
-
-        return await run_db(_q)
+        return await run_db(
+            feishu_repo.persist_qa_turn,
+            self.settings.psycopg_dsn,
+            conversation_id=conversation_id,
+            question=question,
+            answer=str(done_payload.get("answer") or ""),
+            rewritten_query=done_payload.get("rewritten_query"),
+            rejected=bool(done_payload.get("rejected", False)),
+            reject_stage=done_payload.get("reject_stage"),
+            citations=done_payload.get("citations") or [],
+            diagnostics=diagnostics,
+        )
 
     async def update_feishu_meta(self, message_id: str, updates: dict[str, Any]) -> None:
-        dsn = self.settings.psycopg_dsn
-
-        def _q() -> None:
-            with db_connection(dsn, autocommit=True) as conn:
-                with conn.cursor() as cur:
-                    cur.execute(
-                        """
-                        UPDATE messages
-                        SET diagnostics_json = jsonb_set(
-                            COALESCE(diagnostics_json, '{}'::jsonb),
-                            '{feishu}',
-                            COALESCE(diagnostics_json->'feishu', '{}'::jsonb) || %s::jsonb,
-                            true
-                        )
-                        WHERE id = %s;
-                        """,
-                        (json.dumps(updates, ensure_ascii=False), message_id),
-                    )
-
-        await run_db(_q)
+        await run_db(feishu_repo.update_feishu_meta, self.settings.psycopg_dsn, message_id, updates)
 
     async def get_message_with_context(self, message_id: str) -> dict[str, Any] | None:
-        dsn = self.settings.psycopg_dsn
-
-        def _q() -> dict[str, Any] | None:
-            with db_connection(dsn) as conn:
-                with conn.cursor() as cur:
-                    cur.execute(
-                        """
-                        SELECT m.id::text, m.conversation_id::text, m.content, m.rewritten_query,
-                               m.rejected, m.reject_stage, m.citations_json, m.diagnostics_json, m.created_at,
-                               (SELECT u.content FROM messages u
-                                WHERE u.conversation_id = m.conversation_id AND u.role = 'user'
-                                  AND u.created_at <= m.created_at
-                                ORDER BY u.created_at DESC LIMIT 1) AS question,
-                               f.rating, f.reason_tag,
-                               c.external_user_id, c.external_chat_id
-                        FROM messages m
-                        LEFT JOIN conversations c ON c.id = m.conversation_id
-                        LEFT JOIN message_feedback f ON f.message_id = m.id
-                        WHERE m.id = %s;
-                        """,
-                        (message_id,),
-                    )
-                    row = cur.fetchone()
-                    if not row:
-                        return None
-                    return {
-                        "id": row[0],
-                        "conversation_id": row[1],
-                        "answer": row[2] or "",
-                        "rewritten_query": row[3],
-                        "rejected": bool(row[4]),
-                        "reject_stage": row[5],
-                        "citations": row[6] or [],
-                        "diagnostics": row[7] or {},
-                        "created_at": row[8],
-                        "question": row[9] or "",
-                        "feedback": (
-                            {"rating": int(row[10]), "reason_tag": row[11] or ""}
-                            if row[10] is not None
-                            else None
-                        ),
-                        "external_user_id": str(row[12] or "") if len(row) > 12 else "",
-                        "external_chat_id": str(row[13] or "") if len(row) > 13 else "",
-                    }
-
-        return await run_db(_q)
+        return await run_db(feishu_repo.get_message_with_context, self.settings.psycopg_dsn, message_id)
 
     async def get_conversation_chat_id(self, conversation_id: str) -> str:
-        dsn = self.settings.psycopg_dsn
-
-        def _q() -> str:
-            with db_connection(dsn) as conn:
-                with conn.cursor() as cur:
-                    cur.execute(
-                        "SELECT COALESCE(external_chat_id, '') FROM conversations WHERE id = %s;",
-                        (conversation_id,),
-                    )
-                    row = cur.fetchone()
-                    return str(row[0] or "") if row else ""
-
-        return await run_db(_q)
+        return await run_db(feishu_repo.get_conversation_chat_id, self.settings.psycopg_dsn, conversation_id)
 
     async def save_feedback(
         self,
@@ -413,43 +238,17 @@ class FeishuStore:
         citations: list[dict[str, Any]] | None = None,
         diagnostics: dict[str, Any] | None = None,
     ) -> str:
-        dsn = self.settings.psycopg_dsn
-
-        def _q() -> str:
-            with db_connection(dsn) as conn:
-                with conn.cursor() as cur:
-                    cur.execute(
-                        """
-                        INSERT INTO message_feedback (
-                            message_id, conversation_id, rating, reason_tag, comment,
-                            question, rewritten_query, answer_snapshot, citations_json,
-                            diagnostics_json, source
-                        )
-                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, 'feishu')
-                        ON CONFLICT (message_id) WHERE message_id IS NOT NULL
-                        DO UPDATE SET
-                            rating = EXCLUDED.rating,
-                            reason_tag = EXCLUDED.reason_tag,
-                            comment = EXCLUDED.comment,
-                            source = 'feishu',
-                            updated_at = now()
-                        RETURNING id::text;
-                        """,
-                        (
-                            message_id,
-                            conversation_id,
-                            rating,
-                            (reason_tag or "")[:64],
-                            (comment or "")[:1000],
-                            question,
-                            rewritten_query,
-                            answer_snapshot,
-                            json.dumps(citations or [], ensure_ascii=False),
-                            json.dumps(diagnostics or {}, ensure_ascii=False),
-                        ),
-                    )
-                    fid = str(cur.fetchone()[0])
-                conn.commit()
-                return fid
-
-        return await run_db(_q)
+        return await run_db(
+            feishu_repo.save_feedback,
+            self.settings.psycopg_dsn,
+            message_id=message_id,
+            conversation_id=conversation_id,
+            rating=rating,
+            reason_tag=reason_tag,
+            comment=comment,
+            question=question,
+            rewritten_query=rewritten_query,
+            answer_snapshot=answer_snapshot,
+            citations=citations,
+            diagnostics=diagnostics,
+        )

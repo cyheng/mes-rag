@@ -14,6 +14,7 @@ from typing import Any, Literal
 from urllib.parse import quote
 
 import httpx
+import psycopg
 import redis.asyncio as aioredis
 import yaml
 from arq import create_pool
@@ -36,9 +37,20 @@ from app.core.security import (
     validate_model_base_url,
 )
 from app.core.storage import StorageManager
+from app.feishu.status import get_feishu_worker_status
 from app.gateway.model_gateway import ModelGateway
 from app.ingestion.highlighter import locate_and_highlight_pdf
 from app.ingestion.pipeline import IngestionPipeline
+from app.ingestion.preview import (
+    DocumentNotFoundError,
+    PreviewConversionError,
+    SourceFileMissingError,
+    UnsupportedPreviewFormatError,
+    ensure_preview_pdf as preview_ensure_preview_pdf,
+    libreoffice_lock as preview_libreoffice_lock,
+    load_chunk_for_highlight as preview_load_chunk_for_highlight,
+    resolve_doc_source_file as preview_resolve_doc_source_file,
+)
 from app.ingestion.postprocess import extract_code_tokens
 from app.ingestion.renderer import PageRenderer
 from app.ingestion.vlm_pipeline import HD_EXTRACT_PROMPT, _encode_image_data_url, backfill_document_vlm
@@ -58,6 +70,23 @@ from app.workers.progress import (
 )
 
 _gateway: ModelGateway | None = None
+
+
+def _is_undefined_column(exc: Exception) -> bool:
+    if (
+        isinstance(exc, psycopg.errors.UndefinedColumn)
+        or getattr(exc, "sqlstate", None) == "42703"
+        or exc.__class__.__name__ == "UndefinedColumn"
+    ):
+        return True
+    msg = str(exc).lower()
+    return "source" in msg and "column" in msg and ("does not exist" in msg or "undefined" in msg)
+
+
+def _rollback_quietly(conn: Any) -> None:
+    rollback = getattr(conn, "rollback", None)
+    if callable(rollback):
+        rollback()
 
 
 def get_gateway() -> ModelGateway:
@@ -526,6 +555,7 @@ async def health() -> dict[str, Any]:
         "rerank_model": settings.models.rerank.model,
         "reject_threshold": settings.models.rerank.reject_threshold,
         "vue_frontend_built": (FRONTEND_DIST / "index.html").exists(),
+        "feishu": await get_feishu_worker_status(settings),
     }
 
 
@@ -1004,33 +1034,16 @@ async def upload_documents(
 
 
 def _resolve_doc_source_file(doc_id: str) -> tuple[Path, str, str, str]:
-    settings = get_settings()
-    with db_connection(settings.psycopg_dsn) as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                "SELECT file_name, rel_path, source_abs_path, category FROM documents WHERE id = %s;",
-                (doc_id,),
-            )
-            row = cur.fetchone()
-            if not row:
-                raise HTTPException(status_code=404, detail="文档不存在")
-            fname, rel_path, abs_path, category = row
-
-    if abs_path and Path(abs_path).is_file():
-        return Path(abs_path), fname, rel_path, category
-    # Configurable fallback search in storage/uploads and optional CORPUS_FALLBACK_DIRS
-    for base in (settings.storage_root / "uploads", *settings.corpus_fallback_dirs):
-        cand = base / rel_path
-        if cand.is_file():
-            return cand, fname, rel_path, category
-    raise HTTPException(status_code=404, detail="本地原文件未找到或已被移动")
+    try:
+        return preview_resolve_doc_source_file(doc_id, get_settings())
+    except DocumentNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="文档不存在") from exc
+    except SourceFileMissingError as exc:
+        raise HTTPException(status_code=404, detail="本地原文件未找到或已被移动") from exc
 
 
 async def _aresolve_doc_source_file(doc_id: str) -> tuple[Path, str, str, str]:
     return await run_db(_resolve_doc_source_file, doc_id)
-
-
-_libreoffice_lock = asyncio.Lock()
 
 
 @app.get("/api/documents/{doc_id}/file")
@@ -1051,41 +1064,20 @@ async def serve_original_document(doc_id: str, download: bool = False) -> FileRe
 
 async def _ensure_preview_pdf(doc_id: str) -> tuple[Path, str]:
     """Resolve or lazily convert/cache a high-fidelity PDF for PDF/PPTX/DOCX preview."""
-    settings = get_settings()
-    fp, fname, _, _ = await _aresolve_doc_source_file(doc_id)
-    ext = fp.suffix.lower()
-
-    if ext == ".pdf":
-        return fp, fname
-    if ext in (".pptx", ".docx", ".ppt", ".doc"):
-        cached_pdf = settings.storage_root / "docs" / doc_id / "preview.pdf"
-        if not (cached_pdf.is_file() and cached_pdf.stat().st_size > 0):
-            renderer = PageRenderer(settings.parser.libreoffice_bin)
-            async with _libreoffice_lock:
-                if not (cached_pdf.is_file() and cached_pdf.stat().st_size > 0):
-                    try:
-                        await asyncio.to_thread(renderer.convert_office_to_pdf, fp, cached_pdf)
-                    except Exception as exc:
-                        raise HTTPException(status_code=500, detail=f"文档预览转换失败：{exc}") from exc
-        return cached_pdf, fname
-    raise HTTPException(status_code=400, detail=f"格式 {ext} 不支持 PDF 预览")
+    try:
+        return await preview_ensure_preview_pdf(doc_id, get_settings())
+    except DocumentNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="文档不存在") from exc
+    except SourceFileMissingError as exc:
+        raise HTTPException(status_code=404, detail="本地原文件未找到或已被移动") from exc
+    except UnsupportedPreviewFormatError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except PreviewConversionError as exc:
+        raise HTTPException(status_code=500, detail=f"文档预览转换失败：{exc}") from exc
 
 
 def _load_chunk_for_highlight(doc_id: str, chunk_id: int) -> tuple[str, int | None, int | None]:
-    settings = get_settings()
-    with db_connection(settings.psycopg_dsn) as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                "SELECT content, page_numbers, primary_page_no FROM chunks WHERE id = %s AND doc_id = %s;",
-                (chunk_id, doc_id),
-            )
-            row = cur.fetchone()
-            if not row:
-                return "", None, None
-            content, page_numbers, primary_page_no = row
-            p_start = min(page_numbers) if page_numbers else primary_page_no
-            p_end = max(page_numbers) if page_numbers else primary_page_no
-            return str(content or ""), p_start, p_end
+    return preview_load_chunk_for_highlight(doc_id, chunk_id, get_settings())
 
 
 @app.get("/api/documents/{doc_id}/locate-highlight")
@@ -1215,7 +1207,7 @@ async def render_document_pages_on_demand(doc_id: str, max_pages: int = 30) -> d
     out_dir = settings.storage_root / "docs" / doc_id / "pages"
     cached_pdf = settings.storage_root / "docs" / doc_id / "preview.pdf"
     if ext == ".pptx" and not (cached_pdf.is_file() and cached_pdf.stat().st_size > 0):
-        async with _libreoffice_lock:
+        async with preview_libreoffice_lock:
             if not (cached_pdf.is_file() and cached_pdf.stat().st_size > 0):
                 await asyncio.to_thread(renderer.convert_office_to_pdf, fp, cached_pdf)
     rendered_map = await asyncio.to_thread(
@@ -1736,14 +1728,51 @@ async def list_conversations(notebook_id: str | None = None) -> dict[str, Any]:
     def _q() -> list[dict[str, Any]]:
         with db_connection(settings.psycopg_dsn) as conn:
             with conn.cursor() as cur:
-                if notebook_id:
-                    cur.execute(
-                        "SELECT id::text, title, scope_filter, updated_at FROM conversations WHERE notebook_id = %s ORDER BY updated_at DESC LIMIT 50;",
-                        (notebook_id,),
-                    )
-                else:
-                    cur.execute("SELECT id::text, title, scope_filter, updated_at FROM conversations ORDER BY updated_at DESC LIMIT 50;")
-                return [{"id": r[0], "title": r[1], "scope_filter": r[2], "updated_at": r[3].isoformat()} for r in cur.fetchall()]
+                try:
+                    if notebook_id:
+                        cur.execute(
+                            "SELECT id::text, title, scope_filter, updated_at, COALESCE(source, 'web') FROM conversations WHERE notebook_id = %s ORDER BY updated_at DESC LIMIT 50;",
+                            (notebook_id,),
+                        )
+                    else:
+                        cur.execute(
+                            "SELECT id::text, title, scope_filter, updated_at, COALESCE(source, 'web') FROM conversations ORDER BY updated_at DESC LIMIT 50;"
+                        )
+                    rows = cur.fetchall()
+                    return [
+                        {
+                            "id": r[0],
+                            "title": r[1],
+                            "scope_filter": r[2],
+                            "updated_at": r[3].isoformat(),
+                            "source": r[4] or "web",
+                        }
+                        for r in rows
+                    ]
+                except Exception as exc:
+                    if not _is_undefined_column(exc):
+                        raise
+                    # Migration 004 not applied yet: keep old databases working as all-web.
+                    _rollback_quietly(conn)
+                    if notebook_id:
+                        cur.execute(
+                            "SELECT id::text, title, scope_filter, updated_at FROM conversations WHERE notebook_id = %s ORDER BY updated_at DESC LIMIT 50;",
+                            (notebook_id,),
+                        )
+                    else:
+                        cur.execute(
+                            "SELECT id::text, title, scope_filter, updated_at FROM conversations ORDER BY updated_at DESC LIMIT 50;"
+                        )
+                    return [
+                        {
+                            "id": r[0],
+                            "title": r[1],
+                            "scope_filter": r[2],
+                            "updated_at": r[3].isoformat(),
+                            "source": "web",
+                        }
+                        for r in cur.fetchall()
+                    ]
 
     return {"conversations": await run_db(_q)}
 
@@ -2065,112 +2094,241 @@ async def submit_feedback(req: FeedbackCreate) -> dict[str, Any]:
 async def list_feedback(
     rating: int | None = Query(default=None),
     reason_tag: str | None = Query(default=None),
+    source: str | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
 ) -> dict[str, Any]:
     """List online user feedback + summary counts for the Badcase Flywheel panel."""
     settings = get_settings()
+    source_filter: str | None = None
+    if isinstance(source, str) and source.strip():
+        source_filter = source.strip().lower()
+        if source_filter not in ("web", "feishu"):
+            raise HTTPException(status_code=400, detail="source 仅支持 web 或 feishu")
 
-    def _q() -> dict[str, Any]:
+    def _run_queries(cur: Any, *, with_source: bool) -> dict[str, Any]:
         where = ["1=1"]
         params: list[Any] = []
         if rating in (-1, 1):
             where.append("rating = %s")
             params.append(rating)
-        if reason_tag:
+        if isinstance(reason_tag, str) and reason_tag:
             where.append("reason_tag = %s")
             params.append(reason_tag)
-        params.append(limit)
+        if source_filter:
+            if with_source:
+                where.append("source = %s")
+                params.append(source_filter)
+            elif source_filter == "feishu":
+                # Old DB has no source column, so every existing row counts as web.
+                where.append("FALSE")
+        where_sql = " AND ".join(where)
+        item_params = [*params, limit]
 
-        with db_connection(settings.psycopg_dsn) as conn:
-            with conn.cursor() as cur:
-                cur.execute(
-                    """
-                    SELECT
-                        COUNT(*) AS total,
-                        COUNT(*) FILTER (WHERE rating = 1) AS pos_cnt,
-                        COUNT(*) FILTER (WHERE rating = -1) AS neg_cnt
-                    FROM message_feedback;
-                    """
-                )
-                srow = cur.fetchone()
-                cur.execute(
-                    """
-                    SELECT COALESCE(NULLIF(reason_tag, ''), 'unspecified') AS tag, COUNT(*)
-                    FROM message_feedback
-                    WHERE rating = -1
-                    GROUP BY tag
-                    ORDER BY COUNT(*) DESC;
-                    """
-                )
-                by_reason = [{"reason_tag": r[0], "count": r[1]} for r in cur.fetchall()]
-
-                cur.execute(
-                    f"""
-                    SELECT id::text, message_id::text, conversation_id::text, rating, reason_tag, comment,
-                           question, rewritten_query, answer_snapshot, citations_json, diagnostics_json, created_at
-                    FROM message_feedback
-                    WHERE {' AND '.join(where)}
-                    ORDER BY updated_at DESC
-                    LIMIT %s;
-                    """,
-                    params,
-                )
-                items = [
-                    {
-                        "id": r[0],
-                        "message_id": r[1],
-                        "conversation_id": r[2],
-                        "rating": int(r[3]),
-                        "reason_tag": r[4] or "",
-                        "comment": r[5] or "",
-                        "question": r[6] or "",
-                        "rewritten_query": r[7],
-                        "answer_snapshot": r[8] or "",
-                        "citations": r[9] or [],
-                        "diagnostics": r[10] or {},
-                        "created_at": r[11].isoformat(),
-                    }
-                    for r in cur.fetchall()
-                ]
+        cur.execute(
+            f"""
+            SELECT
+                COUNT(*) AS total,
+                COUNT(*) FILTER (WHERE rating = 1) AS pos_cnt,
+                COUNT(*) FILTER (WHERE rating = -1) AS neg_cnt
+            FROM message_feedback
+            WHERE {where_sql};
+            """,
+            params,
+        )
+        srow = cur.fetchone()
+        cur.execute(
+            f"""
+            SELECT COALESCE(NULLIF(reason_tag, ''), 'unspecified') AS tag, COUNT(*)
+            FROM message_feedback
+            WHERE {where_sql} AND rating = -1
+            GROUP BY tag
+            ORDER BY COUNT(*) DESC;
+            """,
+            params,
+        )
+        by_reason = [{"reason_tag": r[0], "count": r[1]} for r in cur.fetchall()]
+        if with_source:
+            cur.execute(
+                """
+                SELECT COALESCE(source, 'web') AS src, COUNT(*)
+                FROM message_feedback
+                GROUP BY src
+                ORDER BY COUNT(*) DESC;
+                """
+            )
+            by_source = [{"source": r[0], "count": r[1]} for r in cur.fetchall()]
+            cur.execute(
+                f"""
+                SELECT id::text, message_id::text, conversation_id::text, rating, reason_tag, comment,
+                       question, rewritten_query, answer_snapshot, citations_json, diagnostics_json,
+                       created_at, COALESCE(source, 'web')
+                FROM message_feedback
+                WHERE {where_sql}
+                ORDER BY updated_at DESC
+                LIMIT %s;
+                """,
+                item_params,
+            )
+            items = [
+                {
+                    "id": r[0],
+                    "message_id": r[1],
+                    "conversation_id": r[2],
+                    "rating": int(r[3]),
+                    "reason_tag": r[4] or "",
+                    "comment": r[5] or "",
+                    "question": r[6] or "",
+                    "rewritten_query": r[7],
+                    "answer_snapshot": r[8] or "",
+                    "citations": r[9] or [],
+                    "diagnostics": r[10] or {},
+                    "created_at": r[11].isoformat(),
+                    "source": r[12] or "web",
+                }
+                for r in cur.fetchall()
+            ]
+        else:
+            by_source = [{"source": "web", "count": int(srow[0])}] if srow and srow[0] else []
+            cur.execute(
+                f"""
+                SELECT id::text, message_id::text, conversation_id::text, rating, reason_tag, comment,
+                       question, rewritten_query, answer_snapshot, citations_json, diagnostics_json,
+                       created_at
+                FROM message_feedback
+                WHERE {where_sql}
+                ORDER BY updated_at DESC
+                LIMIT %s;
+                """,
+                item_params,
+            )
+            items = [
+                {
+                    "id": r[0],
+                    "message_id": r[1],
+                    "conversation_id": r[2],
+                    "rating": int(r[3]),
+                    "reason_tag": r[4] or "",
+                    "comment": r[5] or "",
+                    "question": r[6] or "",
+                    "rewritten_query": r[7],
+                    "answer_snapshot": r[8] or "",
+                    "citations": r[9] or [],
+                    "diagnostics": r[10] or {},
+                    "created_at": r[11].isoformat(),
+                    "source": "web",
+                }
+                for r in cur.fetchall()
+            ]
         return {
             "summary": {
                 "total": srow[0],
                 "positive": srow[1],
                 "negative": srow[2],
                 "by_reason": by_reason,
+                "by_source": by_source,
             },
             "items": items,
         }
+
+    def _q() -> dict[str, Any]:
+        with db_connection(settings.psycopg_dsn) as conn:
+            with conn.cursor() as cur:
+                try:
+                    return _run_queries(cur, with_source=True)
+                except Exception as exc:
+                    if not _is_undefined_column(exc):
+                        raise
+                    _rollback_quietly(conn)
+                    return _run_queries(cur, with_source=False)
 
     return await run_db(_q)
 
 
 @app.get("/api/feedback/export-eval")
-async def export_feedback_eval_dataset(include_positive: bool = False) -> Response:
+async def export_feedback_eval_dataset(
+    include_positive: bool = False,
+    source: str | None = Query(default=None),
+) -> Response:
     """Export collected Badcases directly into eval_ablation.py Golden Dataset JSON schema."""
     from datetime import datetime, timezone
 
     settings = get_settings()
+    source_filter: str | None = None
+    if isinstance(source, str) and source.strip():
+        source_filter = source.strip().lower()
+        if source_filter not in ("web", "feishu"):
+            raise HTTPException(status_code=400, detail="source 仅支持 web 或 feishu")
 
-    def _load() -> list[tuple]:
+    def _load() -> tuple[list[tuple], bool]:
         with db_connection(settings.psycopg_dsn) as conn:
             with conn.cursor() as cur:
-                where = "1=1" if include_positive else "rating = -1"
-                cur.execute(
-                    f"""
-                    SELECT id::text, rating, reason_tag, comment, question, rewritten_query,
-                           answer_snapshot, citations_json, diagnostics_json, created_at
-                    FROM message_feedback
-                    WHERE {where}
-                    ORDER BY created_at DESC;
-                    """
-                )
-                return cur.fetchall()
+                clauses = ["1=1" if include_positive else "rating = -1"]
+                params: list[Any] = []
+                if source_filter:
+                    clauses.append("source = %s")
+                    params.append(source_filter)
+                try:
+                    cur.execute(
+                        f"""
+                        SELECT id::text, rating, reason_tag, comment, question, rewritten_query,
+                               answer_snapshot, citations_json, diagnostics_json, created_at,
+                               COALESCE(source, 'web')
+                        FROM message_feedback
+                        WHERE {' AND '.join(clauses)}
+                        ORDER BY created_at DESC;
+                        """,
+                        params,
+                    )
+                    return cur.fetchall(), True
+                except Exception as exc:
+                    if not _is_undefined_column(exc):
+                        raise
+                    _rollback_quietly(conn)
+                    legacy_clauses = ["1=1" if include_positive else "rating = -1"]
+                    if source_filter == "feishu":
+                        legacy_clauses.append("FALSE")
+                    cur.execute(
+                        f"""
+                        SELECT id::text, rating, reason_tag, comment, question, rewritten_query,
+                               answer_snapshot, citations_json, diagnostics_json, created_at
+                        FROM message_feedback
+                        WHERE {' AND '.join(legacy_clauses)}
+                        ORDER BY created_at DESC;
+                        """
+                    )
+                    return cur.fetchall(), False
 
-    rows = await run_db(_load)
+    rows, with_source = await run_db(_load)
     items: list[dict[str, Any]] = []
     for idx, r in enumerate(rows, start=1):
-        fid, rating, reason_tag, comment, question, rewritten, answer_snap, citations, diag, created_at = r
+        if with_source:
+            (
+                fid,
+                rating,
+                reason_tag,
+                comment,
+                question,
+                rewritten,
+                answer_snap,
+                citations,
+                diag,
+                created_at,
+                source_val,
+            ) = r
+        else:
+            (
+                fid,
+                rating,
+                reason_tag,
+                comment,
+                question,
+                rewritten,
+                answer_snap,
+                citations,
+                diag,
+                created_at,
+            ) = r
+            source_val = "web"
         retrieved_sources = [
             {
                 "doc_name": c.get("doc_name", ""),
@@ -2194,6 +2352,7 @@ async def export_feedback_eval_dataset(include_positive: bool = False) -> Respon
                     "rating": int(rating),
                     "reason_tag": reason_tag or "",
                     "comment": comment or "",
+                    "source": source_val or "web",
                     "model_answer_snapshot": (answer_snap or "")[:1200],
                     "top1_score": (diag or {}).get("top1_score"),
                     "sub_queries": (diag or {}).get("sub_queries", []),
@@ -3061,6 +3220,7 @@ async def observability_stats() -> dict[str, Any]:
         },
         "ingest_summary": ingest_summary,
         "ingest_history": ingest_history,
+        "feishu": await get_feishu_worker_status(settings),
     }
 
 

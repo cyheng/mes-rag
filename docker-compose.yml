@@ -32,12 +32,14 @@ services:
       timeout: 3s
       retries: 10
 
-  # Full containerized stack (start via: docker compose --profile app up -d --build)
+  # Full containerized stack:
+  #   Core only:            docker compose --profile app up -d --build
+  #   Core + Feishu worker: docker compose --profile app --profile feishu up -d --build
   db-init:
     build:
       context: .
       dockerfile: Dockerfile
-    profiles: ["app"]
+    profiles: ["app", "feishu"]
     env_file:
       - .env
     environment:
@@ -132,6 +134,33 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     command: ["arq", "app.workers.ai_worker.WorkerSettings"]
+
+  feishu-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: mes-rag-feishu-worker
+    profiles: ["feishu"]
+    restart: on-failure
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-mesrag}:${POSTGRES_PASSWORD:-mesrag_dev_pass}@paradedb:5432/${POSTGRES_DB:-mesrag}
+      REDIS_URL: redis://redis:6379/0
+      FEISHU_ENABLED: ${FEISHU_ENABLED:-false}
+    volumes:
+      - ./storage:/app/storage
+      - ./config/models.yaml:/app/config/models.yaml
+    depends_on:
+      paradedb:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      db-init:
+        condition: service_completed_successfully
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    command: ["python", "-m", "app.workers.feishu_worker"]
 
 volumes:
   paradedb_data:

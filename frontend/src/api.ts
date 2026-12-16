@@ -47,6 +47,7 @@ export interface FeedbackListResponse {
     positive: number
     negative: number
     by_reason: Array<{ reason_tag: string; count: number }>
+    by_source?: Array<{ source: string; count: number }>
   }
   items: Array<{
     id: string
@@ -61,7 +62,25 @@ export interface FeedbackListResponse {
     citations: CitationItem[]
     diagnostics: Record<string, any>
     created_at: string
+    source?: 'web' | 'feishu' | string
   }>
+}
+
+export type FeedbackSourceFilter = 'all' | 'web' | 'feishu'
+
+export interface ConversationItem {
+  id: string
+  title: string
+  scope_filter?: Record<string, any>
+  updated_at?: string
+  source?: 'web' | 'feishu' | string
+}
+
+export interface FeishuWorkerStatus {
+  enabled: boolean
+  status: 'disabled' | 'connected' | 'reconnecting' | 'error'
+  updated_at?: number | null
+  detail?: string
 }
 
 export interface IngestionSettings {
@@ -262,7 +281,11 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  listFeedback: (limit = 50) => reqJson<FeedbackListResponse>(`/api/feedback?limit=${limit}`),
+  listFeedback: (limit = 50, source?: string) => {
+    const params = new URLSearchParams({ limit: String(limit) })
+    if (source) params.set('source', source)
+    return reqJson<FeedbackListResponse>(`/api/feedback?${params.toString()}`)
+  },
 
   uploadFiles: (
     entries: Array<{ file: File; relativePath: string }>,
@@ -357,7 +380,7 @@ export const api = {
   manualVlmPage: (docId: string, pageNo: number) =>
     reqJson<any>(`/api/documents/${docId}/pages/${pageNo}/vlm`, { method: 'POST' }),
 
-  listConversations: () => reqJson<{ conversations: any[] }>('/api/conversations'),
+  listConversations: () => reqJson<{ conversations: ConversationItem[] }>('/api/conversations'),
   createConversation: (title = '新对话') =>
     reqJson<{ id: string; title: string }>('/api/conversations', {
       method: 'POST',

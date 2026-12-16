@@ -15,8 +15,9 @@ from PIL import Image
 class PageRenderer:
     """Renders PDF pages directly via PyMuPDF, and PPTX via single-pass LibreOffice -> temp PDF -> PyMuPDF."""
 
-    def __init__(self, libreoffice_bin: str = "auto") -> None:
+    def __init__(self, libreoffice_bin: str = "auto", convert_timeout_sec: float = 300.0) -> None:
         self.libreoffice_bin = self._resolve_soffice(libreoffice_bin)
+        self.convert_timeout_sec = convert_timeout_sec
 
     @staticmethod
     def _resolve_soffice(configured: str) -> str:
@@ -73,7 +74,7 @@ class PageRenderer:
             str(temp_dir),
             str(pptx_path),
         ]
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=self.convert_timeout_sec)
         if res.returncode != 0:
             raise RuntimeError(f"LibreOffice PPTX->PDF failed ({res.returncode}): {res.stderr or res.stdout}")
 

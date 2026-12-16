@@ -271,6 +271,20 @@ def test_model_test_endpoint_blocks_ssrf_and_key_exfiltration(monkeypatch) -> No
     cloud_settings = get_settings().model_copy(update={"allow_private_model_urls": False, "admin_api_key": ""})
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-real-secret-value")
 
+    # Unit-test DNS double: Fake-IP DNS environments may resolve reserved domains to
+    # 198.18.x.x, which would short-circuit validate_model_base_url before the stored-key
+    # origin guard is exercised. Resolve test hostnames to a public address instead.
+    import socket
+
+    real_getaddrinfo = socket.getaddrinfo
+
+    def fake_getaddrinfo(host, port, *args, **kwargs):
+        if host in ("attacker.example", "openrouter.ai"):
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port or 443))]
+        return real_getaddrinfo(host, port, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
+
     with (
         patch.object(main_mod, "get_settings", return_value=cloud_settings),
         patch.object(sec_mod, "get_settings", return_value=cloud_settings),

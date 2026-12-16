@@ -68,7 +68,8 @@ RUN pip install --no-cache-dir ${PIP_INDEX_URL:+-i "${PIP_INDEX_URL}"} \
     "pymupdf>=1.24.0" \
     "python-pptx>=1.0.2" \
     "python-docx>=1.1.2" \
-    "pillow>=10.4.0"
+    "pillow>=10.4.0" \
+    "lark-oapi==1.9.0"
 
 # Copy backend code, migrations, scripts, config, and built Vue SPA
 COPY backend/app /app/backend/app

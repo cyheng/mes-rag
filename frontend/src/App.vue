@@ -12,7 +12,8 @@ import SettingsView from './components/SettingsView.vue'
 import DocumentReaderModal from './components/DocumentReaderModal.vue'
 import {
   api, streamChat, streamGenerateTemplateNote,
-  type ChatMessage, type CitationItem, type DocumentItem, type FeedbackListResponse, type FolderNode,
+  type ChatMessage, type CitationItem, type ConversationItem, type DocumentItem,
+  type FeishuWorkerStatus, type FeedbackListResponse, type FeedbackSourceFilter, type FolderNode,
   type IngestionSettings, type ModelsSettingsBundle, type NoteItem,
 } from './api'
 
@@ -61,7 +62,7 @@ const modelSettings = ref<ModelsSettingsBundle | null>(null)
 const savingSettings = ref(false)
 const savingModelSettings = ref(false)
 
-const conversations = ref<Array<{ id: string; title: string }>>([])
+const conversations = ref<ConversationItem[]>([])
 const activeConvId = ref<string | null>(null)
 const messages = ref<ChatMessage[]>([])
 const sending = ref(false)
@@ -83,8 +84,10 @@ const latestNoteId = ref<string | null>(null)
 const quizResult = ref<any | null>(null)
 
 const obsData = ref<any>(null)
+const feishuStatus = computed<FeishuWorkerStatus | null>(() => obsData.value?.feishu ?? null)
 const tasks = ref<any[]>([])
 const feedbackData = ref<FeedbackListResponse | null>(null)
+const feedbackSource = ref<FeedbackSourceFilter>('all')
 const lightboxUrl = ref<string | null>(null)
 const toast = ref('')
 
@@ -192,11 +195,18 @@ async function loadConversations() {
   conversations.value = res.conversations
 }
 
-async function loadOverview() {
-  const [o, t, fb] = await Promise.all([api.getObservability(), api.listTasks(), api.listFeedback(50)])
+async function loadOverview(sourceOverride?: FeedbackSourceFilter) {
+  if (sourceOverride) feedbackSource.value = sourceOverride
+  const sourceParam = feedbackSource.value === 'all' ? undefined : feedbackSource.value
+  const [o, t, fb] = await Promise.all([api.getObservability(), api.listTasks(), api.listFeedback(50, sourceParam)])
   obsData.value = o
   tasks.value = t.tasks
   feedbackData.value = fb
+}
+
+async function handleFeedbackSourceChange(source: FeedbackSourceFilter) {
+  feedbackSource.value = source
+  await loadOverview(source)
 }
 
 async function handleRetryTask(jobId: string) {
@@ -651,6 +661,15 @@ function switchPage(p: NavPage) {
 
 onMounted(async () => {
   await Promise.all([loadTree(), loadSettings(), loadConversations(), loadStudio(), loadOverview()])
+  const urlConvId = new URLSearchParams(window.location.search).get('conversation_id')
+  if (urlConvId) {
+    activePage.value = 'chat'
+    try {
+      await handleSwitchConversation(urlConvId)
+    } catch (e: any) {
+      showToast(`打开会话失败：${e.message}`)
+    }
+  }
 })
 </script>
 
@@ -819,9 +838,12 @@ onMounted(async () => {
         :obsData="obsData"
         :tasks="tasks"
         :feedbackData="feedbackData"
+        :feedbackSource="feedbackSource"
+        :feishuStatus="feishuStatus"
         @refresh="loadOverview(); loadTree()"
         @retry-task="handleRetryTask"
         @retry-all-failed="handleRetryAllFailed"
+        @feedback-source-change="handleFeedbackSourceChange"
       />
 
       <SettingsView

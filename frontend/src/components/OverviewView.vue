@@ -1,20 +1,41 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { RefreshCw, FileCheck2, Layers, Clock, Coins, Activity, ThumbsUp, ThumbsDown, Download } from 'lucide-vue-next'
-import type { DocumentItem, FeedbackListResponse } from '../api'
+import type {
+  DocumentItem, FeishuWorkerStatus, FeedbackListResponse, FeedbackSourceFilter,
+} from '../api'
 
 const props = defineProps<{
   documents: DocumentItem[]
   obsData: any
   tasks: any[]
   feedbackData: FeedbackListResponse | null
+  feedbackSource?: FeedbackSourceFilter
+  feishuStatus?: FeishuWorkerStatus | null
 }>()
 
 const emit = defineEmits<{
   (e: 'refresh'): void
   (e: 'retry-task', jobId: string): void
   (e: 'retry-all-failed'): void
+  (e: 'feedback-source-change', source: FeedbackSourceFilter): void
 }>()
+
+const activeFeedbackSource = computed<FeedbackSourceFilter>(() => props.feedbackSource || 'all')
+const feishuStatusInfo = computed(() => {
+  const status = props.feishuStatus?.status || 'disabled'
+  const map: Record<string, { label: string; cls: string }> = {
+    disabled: { label: '未启用', cls: 'tag-gray' },
+    connected: { label: '已连接', cls: 'tag-green' },
+    reconnecting: { label: '重连中', cls: 'tag-amber' },
+    error: { label: '异常', cls: 'tag-red' },
+  }
+  return map[status] || { label: '异常', cls: 'tag-red' }
+})
+const exportFeedbackHref = computed(() => {
+  const src = activeFeedbackSource.value
+  return src === 'all' ? '/api/feedback/export-eval' : `/api/feedback/export-eval?source=${src}`
+})
 
 const sortBy = ref<'recent' | 'slowest'>('recent')
 const retryingId = ref<string | null>(null)
@@ -125,6 +146,7 @@ function sceneLabel(scene: string): string {
     note_chapter_note: '章节笔记提炼',
     note_chapter_note_stream: '章节笔记流式提炼',
     chat: '摘要 / 视觉 / 辅助推理',
+    feishu_vlm_query: '飞书识图提取',
   }
   return map[scene] || scene
 }
@@ -205,6 +227,20 @@ function reasonLabel(tag: string): string {
           <div class="kpi-val">¥{{ obsData?.totals?.estimated_cost_cny ?? '0.00' }}</div>
           <div class="kpi-lbl">累计估算费用（{{ obsData?.totals?.calls ?? 0 }} 次调用）</div>
         </div>
+      </div>
+    </div>
+
+    <!-- Feishu Bot Connection Status -->
+    <div class="card ov-panel feishu-status-panel">
+      <div class="panel-top">
+        <h3>飞书机器人连接状态</h3>
+        <span class="tag" :class="feishuStatusInfo.cls">{{ feishuStatusInfo.label }}</span>
+      </div>
+      <div class="muted" style="font-size: 12px">
+        <template v-if="(feishuStatus?.status || 'disabled') === 'disabled'">当前未开启（FEISHU_ENABLED=false）。</template>
+        <template v-else-if="feishuStatus?.status === 'connected'">在线，正在正常收发飞书私聊消息。</template>
+        <template v-else-if="feishuStatus?.status === 'reconnecting'">正在重连飞书服务，稍等一下。</template>
+        <template v-else>连接异常（{{ feishuStatus?.detail || 'feishu_worker 未启动或心跳超时' }}）。</template>
       </div>
     </div>
 
@@ -376,8 +412,25 @@ function reasonLabel(tag: string): string {
         <div class="ov-actions">
           <span class="tag tag-green"><ThumbsUp :size="11" style="margin-right: 3px" /> {{ feedbackData?.summary?.positive ?? 0 }}</span>
           <span class="tag tag-red"><ThumbsDown :size="11" style="margin-right: 3px" /> {{ feedbackData?.summary?.negative ?? 0 }}</span>
+          <div class="sort-btns">
+            <button
+              class="btn btn-xs"
+              :class="{ 'btn-soft': activeFeedbackSource === 'all' }"
+              @click="emit('feedback-source-change', 'all')"
+            >全部</button>
+            <button
+              class="btn btn-xs"
+              :class="{ 'btn-soft': activeFeedbackSource === 'web' }"
+              @click="emit('feedback-source-change', 'web')"
+            >Web</button>
+            <button
+              class="btn btn-xs"
+              :class="{ 'btn-soft': activeFeedbackSource === 'feishu' }"
+              @click="emit('feedback-source-change', 'feishu')"
+            >飞书</button>
+          </div>
           <a
-            href="/api/feedback/export-eval"
+            :href="exportFeedbackHref"
             download="mesrag_badcases_eval.json"
             class="btn btn-soft btn-xs"
             style="text-decoration: none"
@@ -397,6 +450,7 @@ function reasonLabel(tag: string): string {
         <thead>
           <tr>
             <th style="width: 68px">评价</th>
+            <th style="width: 78px">来源</th>
             <th style="width: 110px">问题归类</th>
             <th>用户问题</th>
             <th>补充说明 / 诊断</th>
@@ -407,6 +461,11 @@ function reasonLabel(tag: string): string {
             <td>
               <span class="tag" :class="fb.rating > 0 ? 'tag-green' : 'tag-red'">
                 {{ fb.rating > 0 ? '有帮助' : '待改进' }}
+              </span>
+            </td>
+            <td>
+              <span class="tag" :class="fb.source === 'feishu' ? 'tag-blue' : 'tag-gray'">
+                {{ fb.source === 'feishu' ? '飞书' : 'Web' }}
               </span>
             </td>
             <td>{{ fb.rating < 0 ? reasonLabel(fb.reason_tag || 'unspecified') : '-' }}</td>

@@ -89,6 +89,13 @@ class AppSettings(BaseModel):
     # Per-IP per-minute rate limits (0 disables)
     rate_limit_chat_per_min: int = 30
     rate_limit_studio_per_min: int = 15
+    # Feishu (Lark) P2P bot via WebSocket long connection (disabled by default)
+    feishu_enabled: bool = False
+    feishu_app_id: str = ""
+    feishu_app_secret: str = Field(default="", repr=False)
+    feishu_allowed_open_ids: list[str] = Field(default_factory=list)
+    feishu_session_timeout_min: int = 30
+    public_web_base_url: str = ""
 
     @property
     def psycopg_dsn(self) -> str:
@@ -168,6 +175,19 @@ def get_settings() -> AppSettings:
     else:
         allow_private_urls = dep_mode == "private"
 
+    feishu_enabled = os.getenv("FEISHU_ENABLED", "false").strip().lower() in ("1", "true", "yes", "on")
+    feishu_app_id = os.getenv("FEISHU_APP_ID", "").strip()
+    feishu_app_secret = os.getenv("FEISHU_APP_SECRET", "").strip()
+    raw_allowed = os.getenv("FEISHU_ALLOWED_OPEN_IDS", "").strip()
+    feishu_allowed_open_ids = [x.strip() for x in raw_allowed.split(",") if x.strip()]
+    try:
+        feishu_session_timeout_min = max(1, int(os.getenv("FEISHU_SESSION_TIMEOUT_MIN", "30").strip() or "30"))
+    except ValueError:
+        feishu_session_timeout_min = 30
+    public_web_base_url = os.getenv("PUBLIC_WEB_BASE_URL", "").strip().rstrip("/")
+    if not public_web_base_url.startswith(("http://", "https://")):
+        public_web_base_url = ""
+
     return AppSettings(
         deployment_mode=dep_mode,
         database_url=db_url,
@@ -186,4 +206,10 @@ def get_settings() -> AppSettings:
         allow_private_model_urls=allow_private_urls,
         rate_limit_chat_per_min=max(0, int(os.getenv("RATE_LIMIT_CHAT_PER_MIN", "30"))),
         rate_limit_studio_per_min=max(0, int(os.getenv("RATE_LIMIT_STUDIO_PER_MIN", "15"))),
+        feishu_enabled=feishu_enabled,
+        feishu_app_id=feishu_app_id,
+        feishu_app_secret=feishu_app_secret,
+        feishu_allowed_open_ids=feishu_allowed_open_ids,
+        feishu_session_timeout_min=feishu_session_timeout_min,
+        public_web_base_url=public_web_base_url,
     )

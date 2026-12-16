@@ -25,6 +25,7 @@ dependencies = [
     "pillow>=10.4.0",
     "torch",
     "torchvision",
+    "lark-oapi>=1.4.0",
 ]
 
 [[tool.uv.index]]

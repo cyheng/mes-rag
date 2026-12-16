@@ -6,7 +6,7 @@ import {
   Download, Maximize2, PanelLeftOpen, PanelLeftClose, FileText,
   ThumbsUp, ThumbsDown,
 } from 'lucide-vue-next'
-import { api, type ChatMessage, type CitationItem, type DocumentItem } from '../api'
+import { api, type ChatMessage, type CitationItem, type ConversationItem, type DocumentItem } from '../api'
 import {
   extractInlineCitationTarget,
   getReferencedCitations,
@@ -16,7 +16,7 @@ import {
 
 const props = defineProps<{
   messages: ChatMessage[]
-  conversations: Array<{ id: string; title: string }>
+  conversations: ConversationItem[]
   activeConvId: string | null
   sending: boolean
   statusHint: string
@@ -333,6 +333,7 @@ function onChatMdClick(ev: MouseEvent, m: ChatMessage, msgIdx: number) {
         >
           <MessageSquare :size="13" />
           <span class="conv-title">{{ c.title }}</span>
+          <span v-if="c.source === 'feishu'" class="conv-source-badge">飞书</span>
         </button>
       </div>
     </aside>
@@ -704,6 +705,10 @@ function onChatMdClick(ev: MouseEvent, m: ChatMessage, msgIdx: number) {
 .conv-item:hover { background: var(--bg-hover); }
 .conv-item.active { background: var(--primary-soft); color: var(--primary); font-weight: 600; }
 .conv-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+.conv-source-badge {
+  flex-shrink: 0; font-size: 10px; line-height: 1; padding: 3px 5px; border-radius: 5px;
+  background: #e0f2fe; color: #0369a1; font-weight: 600;
+}
 
 .chat-center { flex: 1; display: flex; flex-direction: column; min-width: 0; background: var(--bg-canvas); }
 .chat-center.split-active { flex: 0 0 44%; min-width: 360px; max-width: 620px; border-right: 1px solid var(--border); }

@@ -83,6 +83,22 @@ export interface FeishuWorkerStatus {
   detail?: string
 }
 
+export interface ArqQueueStatus {
+  queue_name: string
+  status: 'alive' | 'offline' | 'redis_error' | 'disabled' | string
+  alive: boolean
+  queued_jobs: number
+  detail: string
+}
+
+export interface ArqWorkersStatus {
+  dispatch_mode: string
+  overall: 'healthy' | 'degraded' | 'disabled' | string
+  redis_ok?: boolean | null
+  parse_queue: ArqQueueStatus
+  ai_queue: ArqQueueStatus
+}
+
 export interface IngestionSettings {
   auto_vlm_enabled: boolean
   auto_render_pages: boolean
@@ -291,7 +307,15 @@ export const api = {
     entries: Array<{ file: File; relativePath: string }>,
     targetFolder = '',
     onProgress?: (pct: number) => void,
-  ): Promise<{ accepted: number; skipped: number; files: string[]; job_ids: string[] }> => {
+  ): Promise<{
+    accepted: number
+    skipped: number
+    files: string[]
+    job_ids: string[]
+    dispatch_mode?: string
+    degraded?: boolean
+    warning?: string | null
+  }> => {
     return new Promise((resolve, reject) => {
       const fd = new FormData()
       for (const item of entries) {
@@ -376,7 +400,14 @@ export const api = {
       { method: 'POST' },
     ),
   runDocVlm: (docId: string) =>
-    reqJson<{ ok: boolean; job_id: string; file_name: string }>(`/api/documents/${docId}/run-vlm`, { method: 'POST' }),
+    reqJson<{
+      ok: boolean
+      job_id: string
+      file_name: string
+      dispatch_mode?: string
+      degraded?: boolean
+      warning?: string | null
+    }>(`/api/documents/${docId}/run-vlm`, { method: 'POST' }),
   manualVlmPage: (docId: string, pageNo: number) =>
     reqJson<any>(`/api/documents/${docId}/pages/${pageNo}/vlm`, { method: 'POST' }),
 
@@ -424,11 +455,22 @@ export const api = {
     }),
   listTasks: () => reqJson<{ tasks: any[] }>('/api/tasks'),
   retryTask: (jobId: string) =>
-    reqJson<{ ok: boolean; job_id: string; file_name: string; dispatch_mode: string }>(`/api/tasks/${jobId}/retry`, {
-      method: 'POST',
-    }),
+    reqJson<{ ok: boolean; job_id: string; file_name: string; dispatch_mode: string; degraded?: boolean; warning?: string | null }>(
+      `/api/tasks/${jobId}/retry`,
+      {
+        method: 'POST',
+      },
+    ),
   retryFailedTasks: () =>
-    reqJson<{ ok: boolean; retried: number; skipped: Array<{ job_id: string; file_name: string; reason: string }>; job_ids: string[] }>(
+    reqJson<{
+      ok: boolean
+      retried: number
+      skipped: Array<{ job_id: string; file_name: string; reason: string }>
+      job_ids: string[]
+      dispatch_mode?: string
+      degraded?: boolean
+      warning?: string | null
+    }>(
       '/api/tasks/retry-failed',
       { method: 'POST' },
     ),

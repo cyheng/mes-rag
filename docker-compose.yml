@@ -63,7 +63,7 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-mesrag}:${POSTGRES_PASSWORD:-mesrag_dev_pass}@paradedb:5432/${POSTGRES_DB:-mesrag}
       REDIS_URL: redis://redis:6379/0
-      ARQ_DISPATCH_MODE: ${ARQ_DISPATCH_MODE:-auto}
+      ARQ_DISPATCH_MODE: ${ARQ_DISPATCH_MODE:-always}
       HF_HUB_OFFLINE: ${HF_HUB_OFFLINE:-0}
     ports:
       - "${APP_PORT:-8000}:8000"
@@ -107,6 +107,12 @@ services:
         condition: service_completed_successfully
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os, sys, redis; r=redis.from_url(os.environ['REDIS_URL'], socket_connect_timeout=2, socket_timeout=2); sys.exit(0 if r.exists('arq:health-check:parse_queue') else 1)"]
+      interval: 20s
+      timeout: 5s
+      start_period: 60s
+      retries: 3
     command: ["arq", "app.workers.parse_worker.WorkerSettings"]
 
   ai-worker:
@@ -133,6 +139,12 @@ services:
         condition: service_completed_successfully
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os, sys, redis; r=redis.from_url(os.environ['REDIS_URL'], socket_connect_timeout=2, socket_timeout=2); sys.exit(0 if r.exists('arq:health-check:ai_queue') else 1)"]
+      interval: 20s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
     command: ["arq", "app.workers.ai_worker.WorkerSettings"]
 
   feishu-worker:

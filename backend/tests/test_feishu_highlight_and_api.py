@@ -206,7 +206,11 @@ def test_settings_repr_never_leaks_feishu_secret() -> None:
 
 async def test_feishu_disabled_zero_redis_and_health_status(monkeypatch) -> None:
     disabled_settings = main_mod.get_settings().model_copy(
-        update={"feishu_enabled": False, "feishu_app_secret": "dummy-not-real"}
+        update={
+            "feishu_enabled": False,
+            "feishu_app_secret": "dummy-not-real",
+            "arq_dispatch_mode": "disabled",
+        }
     )
 
     async def fail_from_url(*args: Any, **kwargs: Any):
@@ -360,7 +364,7 @@ def _patch_db(monkeypatch, fake_db: _FakeDb) -> None:
 
 async def test_observability_stats_feishu_status_disabled_and_enabled(monkeypatch) -> None:
     disabled_settings = main_mod.get_settings().model_copy(
-        update={"feishu_enabled": False, "feishu_app_secret": "dummy-not-real"}
+        update={"feishu_enabled": False, "feishu_app_secret": "dummy-not-real", "arq_dispatch_mode": "disabled"}
     )
     disabled_from_url_calls: list[Any] = []
 

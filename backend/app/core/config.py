@@ -134,9 +134,15 @@ def get_settings() -> AppSettings:
     raw_fallbacks = os.getenv("CORPUS_FALLBACK_DIRS", "").strip()
     fallback_dirs = [Path(p.strip()) for p in raw_fallbacks.split(os.pathsep) if p.strip()]
 
-    arq_mode = os.getenv("ARQ_DISPATCH_MODE", "auto").strip().lower()
-    if arq_mode not in ("auto", "always", "disabled"):
+    raw_arq_mode = os.getenv("ARQ_DISPATCH_MODE")
+    if raw_arq_mode is None or not raw_arq_mode.strip():
         arq_mode = "auto"
+    else:
+        arq_mode = raw_arq_mode.strip().lower()
+        if arq_mode not in ("auto", "always", "disabled"):
+            raise ValueError(
+                f"Invalid ARQ_DISPATCH_MODE={arq_mode!r}; expected one of: auto, always, disabled"
+            )
 
     guard_mode = os.getenv("LLM_GUARD_MODE", "llm").strip().lower()
     if guard_mode not in ("llm", "pattern", "off"):

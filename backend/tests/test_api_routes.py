@@ -17,6 +17,11 @@ def test_health_and_assets_traversal_guard() -> None:
         body = res.json()
         assert body["status"] == "ok"
         assert body["arq_dispatch_mode"] in ("auto", "always", "disabled")
+        workers = body["workers"]
+        assert workers["dispatch_mode"] in ("auto", "always", "disabled")
+        assert workers["overall"] in ("healthy", "degraded", "disabled")
+        assert workers["parse_queue"]["queue_name"] == "parse_queue"
+        assert workers["ai_queue"]["queue_name"] == "ai_queue"
 
         assert main_mod.get_gateway() is main_mod.get_gateway()
 

@@ -97,6 +97,76 @@ def set_arq_job_id(dsn: str, job_id: str, arq_job_id: str) -> None:
             cur.execute("UPDATE async_jobs SET arq_job_id = %s WHERE id = %s;", (arq_job_id, job_id))
 
 
+def set_arq_job_ids_batch(dsn: str, pairs: list[tuple[str, str]]) -> None:
+    """Attach ARQ job ids to multiple async_jobs rows in one transaction."""
+    if not pairs:
+        return
+    with db_connection(dsn, autocommit=True) as conn:
+        with conn.transaction():
+            with conn.cursor() as cur:
+                cur.executemany(
+                    "UPDATE async_jobs SET arq_job_id = %s, updated_at = now() WHERE id = %s;",
+                    [(arq_job_id, job_id) for job_id, arq_job_id in pairs],
+                )
+
+
+def delete_jobs(dsn: str, job_ids: list[str]) -> None:
+    """Delete async_jobs rows created for a batch that never reached Redis."""
+    if not job_ids:
+        return
+    with db_connection(dsn, autocommit=True) as conn:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM async_jobs WHERE id = ANY(%s::uuid[]);", (job_ids,))
+
+
+def mark_jobs_failed(
+    dsn: str,
+    job_ids: list[str],
+    error_message: str,
+    stage: str = "enqueue_failed",
+) -> None:
+    """Mark jobs failed (used for partial enqueue failures and retry rollback)."""
+    if not job_ids:
+        return
+    with db_connection(dsn, autocommit=True) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE async_jobs
+                SET status = 'failed',
+                    stage = %s,
+                    progress_pct = 0,
+                    error_message = %s,
+                    updated_at = now()
+                WHERE id = ANY(%s::uuid[]);
+                """,
+                (stage, error_message, job_ids),
+            )
+
+
+def update_jobs_dispatch_meta(
+    dsn: str,
+    job_ids: list[str],
+    dispatch_mode: str,
+    degraded: bool,
+) -> None:
+    """Record dispatch_mode/degraded into detail_json for later troubleshooting."""
+    if not job_ids:
+        return
+    meta = json.dumps({"dispatch_mode": dispatch_mode, "degraded": degraded}, ensure_ascii=False)
+    with db_connection(dsn, autocommit=True) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE async_jobs
+                SET detail_json = COALESCE(detail_json, '{}'::jsonb) || %s::jsonb,
+                    updated_at = now()
+                WHERE id = ANY(%s::uuid[]);
+                """,
+                (meta, job_ids),
+            )
+
+
 def get_job_for_retry(dsn: str, job_id: str) -> tuple[Any, ...] | None:
     with db_connection(dsn) as conn:
         with conn.cursor() as cur:

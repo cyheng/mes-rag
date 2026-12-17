@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, HTTPException
@@ -24,6 +25,7 @@ from app.core.db import aclose_db_pool, init_db_pool, run_db
 from app.core.logging import get_logger, setup_logging
 from app.feishu.status import get_feishu_worker_status
 from app.schemas.common import HealthResponse
+from app.workers.dispatcher import get_arq_workers_status
 
 logger = get_logger(__name__)
 
@@ -34,6 +36,12 @@ __all__ = ["app", "get_gateway", "health"]
 async def lifespan(_app: FastAPI):
     setup_logging()
     settings = get_settings()
+    logger.info("ARQ dispatch mode: %s", settings.arq_dispatch_mode)
+    if settings.arq_dispatch_mode == "auto":
+        logger.warning(
+            "ARQ_DISPATCH_MODE=auto is intended for local development only; "
+            "set ARQ_DISPATCH_MODE=always in production/Docker."
+        )
     try:
         await run_db(init_db_pool, settings.psycopg_dsn)
     except Exception as exc:
@@ -81,7 +89,10 @@ async def index() -> HTMLResponse:
 
 @app.get("/health")
 async def health(settings: AppSettings = Depends(get_app_settings)) -> HealthResponse:
-    feishu_status = await get_feishu_worker_status(settings)
+    feishu_status, workers_status = await asyncio.gather(
+        get_feishu_worker_status(settings),
+        get_arq_workers_status(settings),
+    )
     return HealthResponse(
         status="ok",
         deployment_mode=settings.deployment_mode,
@@ -93,6 +104,7 @@ async def health(settings: AppSettings = Depends(get_app_settings)) -> HealthRes
         reject_threshold=settings.models.rerank.reject_threshold,
         vue_frontend_built=(FRONTEND_DIST / "index.html").exists(),
         feishu=feishu_status,
+        workers=workers_status,
     )
 
 

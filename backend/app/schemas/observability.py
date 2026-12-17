@@ -6,7 +6,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from app.schemas.common import FeishuWorkerStatusDTO
+from app.schemas.common import ArqWorkersStatusDTO, FeishuWorkerStatusDTO
 
 
 class LlmTotalsDTO(BaseModel):
@@ -63,3 +63,4 @@ class ObservabilityStatsResponse(BaseModel):
     ingest_summary: IngestSummaryDTO
     ingest_history: list[IngestHistoryItemDTO]
     feishu: FeishuWorkerStatusDTO
+    workers: ArqWorkersStatusDTO

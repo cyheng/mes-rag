@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
+import shutil
 import uuid
 from pathlib import Path
 from typing import Any
 
-from arq import create_pool
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, Response, UploadFile
 
-from app.api.deps import get_app_settings, process_uploaded_batch
+from app.api.deps import apply_dispatch_headers, get_app_settings, process_uploaded_batch
 from app.core.config import AppSettings
 from app.core.db import run_db
 from app.core.security import require_admin
@@ -30,7 +30,8 @@ from app.schemas.documents import (
     LocalIngestRequest,
     LocalIngestResponse,
 )
-from app.workers.progress import acreate_job_record, get_arq_redis_settings, try_enqueue_arq_job
+from app.workers.dispatcher import BatchJobSpec, QueueUnavailableError, dispatch_arq_jobs
+from app.workers.progress import acreate_job_record
 
 router = APIRouter(tags=["documents"])
 
@@ -146,6 +147,7 @@ async def get_documents_tree(
 @router.post("/api/documents/upload", dependencies=[Depends(require_admin)])
 async def upload_documents(
     background_tasks: BackgroundTasks,
+    response: Response,
     files: list[UploadFile] = File(...),
     relative_paths: list[str] = Form(default=[]),
     target_folder: str = Form(default=""),
@@ -210,47 +212,45 @@ async def upload_documents(
     if not saved_items:
         raise HTTPException(status_code=400, detail="未检测到支持的文档格式（仅支持 PDF / PPTX / DOCX / MD）")
 
-    fallback_items: list[tuple[Path, str, str, str]] = []
-    arq_enqueued = 0
-    for fp, cat, rel_str, job_id in saved_items:
-        arq_id = await try_enqueue_arq_job(
-            "parse_queue",
-            "ingest_document_job",
-            job_id,
-            str(fp),
-            cat,
-            eff_vlm,
-            eff_budget,
-            False,
-            rel_str,
-            eff_render,
-            eff_summary,
+    specs = [
+        BatchJobSpec(
             job_id=job_id,
-            settings=settings,
+            func_name="ingest_document_job",
+            args=(job_id, str(fp), cat, eff_vlm, eff_budget, False, rel_str, eff_render, eff_summary),
         )
-        if arq_id is not None:
-            arq_enqueued += 1
+        for fp, cat, rel_str, job_id in saved_items
+    ]
+    try:
+        result = await dispatch_arq_jobs("parse_queue", specs, settings=settings)
+    except QueueUnavailableError as exc:
+        if len(exc.failed_job_ids) == len(saved_items):
+            await run_db(task_repo.delete_jobs, settings.psycopg_dsn, exc.failed_job_ids)
+            shutil.rmtree(batch_dir, ignore_errors=True)
         else:
-            fallback_items.append((fp, cat, rel_str, job_id))
+            await run_db(task_repo.mark_jobs_failed, settings.psycopg_dsn, exc.failed_job_ids, str(exc))
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
-    if fallback_items:
+    if result.use_in_process:
         background_tasks.add_task(
-            process_uploaded_batch, fallback_items, eff_vlm, eff_render, eff_summary, eff_budget, False
+            process_uploaded_batch, saved_items, eff_vlm, eff_render, eff_summary, eff_budget, False
         )
 
-    dispatch_mode = "arq_parse_queue" if arq_enqueued == len(saved_items) else "in_process_fallback"
+    apply_dispatch_headers(response, result)
     return DocumentUploadResponse(
         accepted=len(saved_items),
         skipped=len(skipped),
         files=[rel for _, _, rel, _ in saved_items],
         job_ids=[jid for _, _, _, jid in saved_items],
-        dispatch_mode=dispatch_mode,
+        dispatch_mode=result.dispatch_mode,
+        degraded=result.degraded,
+        warning=result.warning,
     )
 
 
 @router.post("/api/documents/ingest-local", dependencies=[Depends(require_admin)])
 async def enqueue_local_ingest(
     req: LocalIngestRequest,
+    response: Response,
     settings: AppSettings = Depends(get_app_settings),
 ) -> LocalIngestResponse:
     """Scan local folder/file inside allowed roots and enqueue single-file jobs onto ARQ parse_queue."""
@@ -282,46 +282,54 @@ async def enqueue_local_ingest(
     if not files:
         raise HTTPException(status_code=400, detail="未发现支持的 .pdf/.pptx/.docx/.md 文件")
 
-    redis_pool = await create_pool(get_arq_redis_settings(settings))
-    enqueued_jobs: list[EnqueuedJobDTO] = []
-    try:
-        for fp, cat, rel_str in files:
-            job_id = await acreate_job_record(
-                "parse_queue",
-                "ingest_doc",
-                detail={
-                    "file_name": fp.name,
-                    "category": cat,
-                    "file_path": str(fp),
-                    "rel_path": rel_str,
-                    "vlm_enabled": req.vlm_enabled,
-                    "vlm_budget_limit": req.vlm_budget_limit,
-                    "render_pages": True,
-                    "auto_summary": True,
-                },
-                settings=settings,
-            )
-            arq_job = await redis_pool.enqueue_job(
-                "ingest_document_job",
-                job_id,
-                str(fp),
-                cat,
-                req.vlm_enabled,
-                req.vlm_budget_limit,
-                req.force,
-                rel_str,
-                True,
-                True,
-                _queue_name="parse_queue",
-            )
-            arq_id = arq_job.job_id if arq_job else None
-            if arq_id:
-                await run_db(task_repo.set_arq_job_id, settings.psycopg_dsn, job_id, arq_id)
-            enqueued_jobs.append(EnqueuedJobDTO(job_id=job_id, arq_job_id=arq_id, file_name=fp.name))
-    finally:
-        await redis_pool.aclose()
+    job_entries: list[tuple[Path, str, str, str]] = []
+    for fp, cat, rel_str in files:
+        job_id = await acreate_job_record(
+            "parse_queue",
+            "ingest_doc",
+            detail={
+                "file_name": fp.name,
+                "category": cat,
+                "file_path": str(fp),
+                "rel_path": rel_str,
+                "vlm_enabled": req.vlm_enabled,
+                "vlm_budget_limit": req.vlm_budget_limit,
+                "render_pages": True,
+                "auto_summary": True,
+            },
+            settings=settings,
+        )
+        job_entries.append((fp, cat, rel_str, job_id))
 
-    return LocalIngestResponse(enqueued=len(enqueued_jobs), jobs=enqueued_jobs)
+    specs = [
+        BatchJobSpec(
+            job_id=job_id,
+            func_name="ingest_document_job",
+            args=(job_id, str(fp), cat, req.vlm_enabled, req.vlm_budget_limit, req.force, rel_str, True, True),
+        )
+        for fp, cat, rel_str, job_id in job_entries
+    ]
+    try:
+        result = await dispatch_arq_jobs("parse_queue", specs, settings=settings, force_always=True)
+    except QueueUnavailableError as exc:
+        # Local-dir ingest must never delete the user's original source files; only clean DB rows.
+        if len(exc.failed_job_ids) == len(job_entries):
+            await run_db(task_repo.delete_jobs, settings.psycopg_dsn, exc.failed_job_ids)
+        else:
+            await run_db(task_repo.mark_jobs_failed, settings.psycopg_dsn, exc.failed_job_ids, str(exc))
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    enqueued_jobs = [
+        EnqueuedJobDTO(job_id=job_id, arq_job_id=result.enqueued_map.get(job_id), file_name=fp.name)
+        for fp, cat, rel_str, job_id in job_entries
+    ]
+    apply_dispatch_headers(response, result)
+    return LocalIngestResponse(
+        enqueued=len(enqueued_jobs),
+        jobs=enqueued_jobs,
+        dispatch_mode=result.dispatch_mode,
+        warning=result.warning,
+    )
 
 
 @router.get("/api/documents/{doc_id}/versions")

@@ -17,7 +17,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     HF_HOME=/cache/hf \
     LIBREOFFICE_BIN=soffice \
     STORAGE_ROOT=/app/storage \
-    MODELS_CONFIG_PATH=/app/config/models.yaml
+    MODELS_CONFIG_PATH=/app/config/models.yaml \
+    ARQ_DISPATCH_MODE=always
 
 # Install LibreOffice (Office->PDF preview) + CJK fonts (prevent garbled Chinese glyphs on Linux)
 RUN apt-get update && apt-get install -y --no-install-recommends \

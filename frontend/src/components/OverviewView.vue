@@ -2,7 +2,7 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { RefreshCw, FileCheck2, Layers, Clock, Coins, Activity, ThumbsUp, ThumbsDown, Download } from 'lucide-vue-next'
 import type {
-  DocumentItem, FeishuWorkerStatus, FeedbackListResponse, FeedbackSourceFilter,
+  ArqQueueStatus, ArqWorkersStatus, DocumentItem, FeishuWorkerStatus, FeedbackListResponse, FeedbackSourceFilter,
 } from '../api'
 
 const props = defineProps<{
@@ -32,6 +32,38 @@ const feishuStatusInfo = computed(() => {
   }
   return map[status] || { label: '异常', cls: 'tag-red' }
 })
+const workersStatus = computed<ArqWorkersStatus | null>(() => props.obsData?.workers ?? null)
+const arqOverallInfo = computed(() => {
+  const w = workersStatus.value
+  if (!w) return { label: '未知', cls: 'tag-gray' }
+  if (w.overall === 'disabled') return { label: '已禁用', cls: 'tag-gray' }
+  if (w.overall === 'degraded' || w.redis_ok === false) {
+    if (w.dispatch_mode === 'auto') return { label: '自动降级（Worker 离线/异常）', cls: 'tag-red' }
+    return { label: '异常', cls: 'tag-red' }
+  }
+  if (w.dispatch_mode === 'auto') return { label: '自动降级模式（auto）', cls: 'tag-amber' }
+  if (w.overall === 'healthy') return { label: '健康', cls: 'tag-green' }
+  return { label: '异常', cls: 'tag-red' }
+})
+const arqDegradedDetail = computed(() => {
+  const w = workersStatus.value
+  if (!w || w.overall !== 'degraded') return ''
+  if (w.redis_ok === false) return 'Redis 连接异常，无法获取 Worker 心跳与队列积压状态。'
+  const offline = [w.parse_queue, w.ai_queue]
+    .filter((q): q is ArqQueueStatus => !!q && !q.alive)
+    .map((q) => `${q.queue_name}：${q.detail || 'Worker 离线'}`)
+  return offline.length ? `队列异常：${offline.join('；')}` : 'Worker 状态异常'
+})
+function arqQueueLabel(q?: ArqQueueStatus | null): string {
+  if (!q) return '未知'
+  const map: Record<string, string> = {
+    alive: '在线',
+    offline: '离线',
+    redis_error: 'Redis 异常',
+    disabled: '已禁用',
+  }
+  return map[q.status] || q.status
+}
 const exportFeedbackHref = computed(() => {
   const src = activeFeedbackSource.value
   return src === 'all' ? '/api/feedback/export-eval' : `/api/feedback/export-eval?source=${src}`
@@ -241,6 +273,33 @@ function reasonLabel(tag: string): string {
         <template v-else-if="feishuStatus?.status === 'connected'">在线，正在正常收发飞书私聊消息。</template>
         <template v-else-if="feishuStatus?.status === 'reconnecting'">正在重连飞书服务，稍等一下。</template>
         <template v-else>连接异常（{{ feishuStatus?.detail || 'feishu_worker 未启动或心跳超时' }}）。</template>
+      </div>
+    </div>
+
+    <!-- ARQ Async Queue Worker Status -->
+    <div class="card ov-panel arq-status-panel">
+      <div class="panel-top">
+        <div>
+          <h3>异步任务队列状态（ARQ）</h3>
+          <div class="panel-sub">调度模式：{{ workersStatus?.dispatch_mode || '-' }}</div>
+        </div>
+        <span class="tag" :class="arqOverallInfo.cls">{{ arqOverallInfo.label }}</span>
+      </div>
+      <div class="muted" style="font-size: 12px">
+        <div>
+          parse_queue：{{ arqQueueLabel(workersStatus?.parse_queue) }}
+          （待处理 {{ workersStatus?.parse_queue?.queued_jobs ?? 0 }}）
+        </div>
+        <div>
+          ai_queue：{{ arqQueueLabel(workersStatus?.ai_queue) }}
+          （待处理 {{ workersStatus?.ai_queue?.queued_jobs ?? 0 }}）
+        </div>
+        <div v-if="arqDegradedDetail" style="color: #b91c1c; margin-top: 4px">
+          {{ arqDegradedDetail }}
+        </div>
+        <div v-if="workersStatus?.dispatch_mode === 'auto'" style="color: #b45309; margin-top: 4px">
+          当前为本地开发 auto 模式：Worker 离线时会降级到 Web 进程内解析，生产环境请设置 ARQ_DISPATCH_MODE=always。
+        </div>
       </div>
     </div>
 

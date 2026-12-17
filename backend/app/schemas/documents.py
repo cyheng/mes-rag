@@ -71,6 +71,8 @@ class DocumentUploadResponse(BaseModel):
     files: list[str]
     job_ids: list[str]
     dispatch_mode: str
+    degraded: bool = False
+    warning: str | None = None
 
 
 class EnqueuedJobDTO(BaseModel):
@@ -82,6 +84,8 @@ class EnqueuedJobDTO(BaseModel):
 class LocalIngestResponse(BaseModel):
     enqueued: int
     jobs: list[EnqueuedJobDTO]
+    dispatch_mode: str = "arq_parse_queue"
+    warning: str | None = None
 
 
 class DocumentVersionDTO(BaseModel):
@@ -142,6 +146,8 @@ class RunVlmResponse(BaseModel):
     file_name: str
     mode: str
     dispatch_mode: str
+    degraded: bool = False
+    warning: str | None = None
 
 
 class DocumentPreviewResponse(BaseModel):

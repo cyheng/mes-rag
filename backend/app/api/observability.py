@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from fastapi import APIRouter, Depends
@@ -12,6 +13,7 @@ from app.core.db import run_db
 from app.feishu.status import get_feishu_worker_status
 from app.repositories import observability_repository as obs_repo
 from app.schemas.observability import ObservabilityStatsResponse
+from app.workers.dispatcher import get_arq_workers_status
 
 router = APIRouter(tags=["observability"])
 
@@ -59,6 +61,10 @@ async def observability_stats(
         "stage_avgs_ms": {k: int(v / n_docs) for k, v in stage_totals.items()},
     }
 
+    feishu_status, workers_status = await asyncio.gather(
+        get_feishu_worker_status(settings),
+        get_arq_workers_status(settings),
+    )
     return ObservabilityStatsResponse.model_validate(
         {
             "totals": {
@@ -78,6 +84,7 @@ async def observability_stats(
             },
             "ingest_summary": ingest_summary,
             "ingest_history": ingest_history,
-            "feishu": await get_feishu_worker_status(settings),
+            "feishu": feishu_status,
+            "workers": workers_status,
         }
     )

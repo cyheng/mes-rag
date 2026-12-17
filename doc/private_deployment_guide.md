@@ -174,6 +174,7 @@ A 档如果用 Ollama，可以 `ollama pull qwen4:35b-a3b` 和 `ollama pull bge-
 
 ## 6. 上线前核对清单
 
+- [ ] 确认 `ARQ_DISPATCH_MODE=always`，并访问 `/health` 确认 `workers.overall == "healthy"`（`parse_queue` 与 `ai_queue` 均在线）。
 - [ ] 6 个模型角色在系统设置里全部测试通过，且 `embedding` 维度为 1024。
 - [ ] 跑一遍评测集（重点检查跨文档对比题和无答案拒答题），按 `bge-reranker-v2-m3` 分数分布重新标定 `reject_threshold`。
 - [ ] 上传一份 100 页以上的复杂 PDF 和一份 PPTX，检查应用机内存峰值小于 3 GB、图示页筛选与精读正常、阅读器预览和黄色高亮定位正常。

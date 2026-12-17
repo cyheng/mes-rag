@@ -8,13 +8,13 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 import redis.asyncio as aioredis
-from arq import create_pool
 from arq.connections import RedisSettings
 
 from app.core.config import AppSettings, get_settings
 from app.core.db import run_db
 from app.core.logging import get_logger
 from app.repositories import task_repository as task_repo
+from app.workers.dispatcher import check_arq_worker_alive, dispatch_arq_job
 
 logger = get_logger(__name__)
 
@@ -24,23 +24,9 @@ def worker_health_key(queue_name: str) -> str:
 
 
 async def is_arq_worker_alive(queue_name: str, settings: AppSettings | None = None) -> bool:
-    """Check whether an ARQ worker for `queue_name` has a fresh health-check heartbeat in Redis."""
-    s = settings or get_settings()
-    r = aioredis.from_url(s.redis_url, socket_connect_timeout=1.5, socket_timeout=1.5)
-    try:
-        exists = await r.exists(worker_health_key(queue_name), f"{queue_name}:health-check")
-        return bool(exists)
-    except Exception:
-        return False
-    finally:
-        try:
-            await r.aclose()
-        except Exception as exc:
-            logger.debug("Closing ARQ health-check Redis client failed: %s", exc)
-
-
-def _attach_arq_job_id_sync(dsn: str, job_id: str, arq_job_id: str) -> None:
-    task_repo.set_arq_job_id(dsn, job_id, arq_job_id)
+    """Compatibility wrapper delegating to the unified dispatcher heartbeat probe."""
+    alive, _reason = await check_arq_worker_alive(queue_name, settings)
+    return alive
 
 
 async def try_enqueue_arq_job(
@@ -50,28 +36,23 @@ async def try_enqueue_arq_job(
     job_id: str | None = None,
     settings: AppSettings | None = None,
 ) -> str | None:
-    """Dispatch a job onto an ARQ queue according to `arq_dispatch_mode` (auto | always | disabled).
+    """Compatibility wrapper delegating to dispatcher.dispatch_arq_job.
 
-    Returns the ARQ job_id if enqueued, or None when caller should run an in-process fallback.
+    Returns the ARQ job_id if enqueued, or None when the caller should run an in-process fallback.
     """
-    s = settings or get_settings()
-    mode = s.arq_dispatch_mode
-    if mode == "disabled":
+    spec_job_id = job_id or ""
+    result = await dispatch_arq_job(
+        queue_name,
+        func_name,
+        *args,
+        job_id=spec_job_id,
+        settings=settings,
+    )
+    if not result.enqueued_map:
         return None
-    if mode == "auto":
-        alive = await is_arq_worker_alive(queue_name, s)
-        if not alive:
-            return None
-
-    redis_pool = await create_pool(get_arq_redis_settings(s))
-    try:
-        arq_job = await redis_pool.enqueue_job(func_name, *args, _queue_name=queue_name)
-        arq_id = arq_job.job_id if arq_job else None
-        if job_id and arq_id:
-            await run_db(_attach_arq_job_id_sync, s.psycopg_dsn, job_id, arq_id)
-        return arq_id
-    finally:
-        await redis_pool.aclose()
+    if spec_job_id:
+        return result.enqueued_map.get(spec_job_id)
+    return next(iter(result.enqueued_map.values()), None)
 
 
 def get_arq_redis_settings(settings: AppSettings | None = None) -> RedisSettings:

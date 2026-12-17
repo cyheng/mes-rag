@@ -12,6 +12,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from fastapi.responses import FileResponse, Response
 
 from app.api.deps import (
+    apply_dispatch_headers,
     aresolve_doc_source_file,
     ensure_preview_pdf,
     get_app_settings,
@@ -30,6 +31,7 @@ from app.ingestion.vlm_pipeline import HD_EXTRACT_PROMPT, _encode_image_data_url
 from app.llm_gateway.model_gateway import ModelGateway
 from app.repositories import document_repository as doc_repo
 from app.repositories import settings_repository as settings_repo
+from app.repositories import task_repository as task_repo
 from app.repositories.common import RecordNotFoundError
 from app.schemas.documents import (
     DocumentPagesResponse,
@@ -41,7 +43,8 @@ from app.schemas.documents import (
     RunVlmResponse,
 )
 from app.studio.summarizer import generate_document_preview
-from app.workers.progress import acreate_job_record, try_enqueue_arq_job
+from app.workers.dispatcher import QueueUnavailableError, dispatch_arq_job
+from app.workers.progress import acreate_job_record
 
 router = APIRouter(tags=["document-viewer"])
 
@@ -216,6 +219,7 @@ async def refresh_document_diagrams(
 async def trigger_doc_vlm_reingest(
     doc_id: str,
     background_tasks: BackgroundTasks,
+    response: Response,
     settings: AppSettings = Depends(get_app_settings),
 ) -> RunVlmResponse:
     """Run lightweight cloud-VLM backfill via ai_queue (ready docs) or full VLM ingest via parse_queue (needs_vlm/failed)."""
@@ -232,25 +236,32 @@ async def trigger_doc_vlm_reingest(
             detail={"file_name": fname, "category": category},
             settings=settings,
         )
-        arq_id = await try_enqueue_arq_job(
-            "ai_queue",
-            "vlm_backfill_job",
-            job_id,
-            doc_id,
-            str(fp),
-            budget,
-            False,
-            job_id=job_id,
-            settings=settings,
-        )
-        if arq_id is None:
+        try:
+            result = await dispatch_arq_job(
+                "ai_queue",
+                "vlm_backfill_job",
+                job_id,
+                doc_id,
+                str(fp),
+                budget,
+                False,
+                job_id=job_id,
+                settings=settings,
+            )
+        except QueueUnavailableError as exc:
+            await run_db(task_repo.delete_jobs, settings.psycopg_dsn, [job_id])
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        if result.use_in_process:
             background_tasks.add_task(run_lightweight_vlm_backfill, doc_id, fp, job_id, budget)
+        apply_dispatch_headers(response, result)
         return RunVlmResponse(
             ok=True,
             job_id=job_id,
             file_name=fname,
             mode="lightweight_vlm",
-            dispatch_mode="arq_ai_queue" if arq_id is not None else "in_process_fallback",
+            dispatch_mode=result.dispatch_mode,
+            degraded=result.degraded,
+            warning=result.warning,
         )
 
     auto_summary = bool(ingest_cfg.get("auto_generate_summary", True))
@@ -270,22 +281,26 @@ async def trigger_doc_vlm_reingest(
         },
         settings=settings,
     )
-    arq_id = await try_enqueue_arq_job(
-        "parse_queue",
-        "ingest_document_job",
-        job_id,
-        str(fp),
-        category,
-        True,
-        budget,
-        True,
-        rel_path,
-        True,
-        auto_summary,
-        job_id=job_id,
-        settings=settings,
-    )
-    if arq_id is None:
+    try:
+        result = await dispatch_arq_job(
+            "parse_queue",
+            "ingest_document_job",
+            job_id,
+            str(fp),
+            category,
+            True,
+            budget,
+            True,
+            rel_path,
+            True,
+            auto_summary,
+            job_id=job_id,
+            settings=settings,
+        )
+    except QueueUnavailableError as exc:
+        await run_db(task_repo.delete_jobs, settings.psycopg_dsn, [job_id])
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    if result.use_in_process:
         background_tasks.add_task(
             process_uploaded_batch,
             [(fp, category, rel_path, job_id)],
@@ -295,12 +310,15 @@ async def trigger_doc_vlm_reingest(
             budget,
             True,
         )
+    apply_dispatch_headers(response, result)
     return RunVlmResponse(
         ok=True,
         job_id=job_id,
         file_name=fname,
         mode="full_ingest",
-        dispatch_mode="arq_parse_queue" if arq_id is not None else "in_process_fallback",
+        dispatch_mode=result.dispatch_mode,
+        degraded=result.degraded,
+        warning=result.warning,
     )
 
 

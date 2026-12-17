@@ -212,7 +212,11 @@ async function handleFeedbackSourceChange(source: FeedbackSourceFilter) {
 async function handleRetryTask(jobId: string) {
   try {
     const res = await api.retryTask(jobId)
-    showToast(`已重新加入解析队列：${res.file_name}`)
+    showToast(
+      res.warning
+        ? `已提交重试：${res.file_name}（${res.warning}）`
+        : `已重新加入解析队列：${res.file_name}`,
+    )
     await loadOverview()
   } catch (e: any) {
     showToast(`重试失败：${e.message}`)
@@ -224,7 +228,9 @@ async function handleRetryAllFailed() {
     const res = await api.retryFailedTasks()
     if (res.retried > 0) {
       const skipMsg = res.skipped?.length ? `（${res.skipped.length} 个跳过）` : ''
-      showToast(`已重新入队 ${res.retried} 个失败任务${skipMsg}`)
+      const warnMsg = res.warning ? `（${res.warning}）` : ''
+      const prefix = res.degraded || res.warning ? '已提交重试' : '已重新入队'
+      showToast(`${prefix} ${res.retried} 个失败任务${skipMsg}${warnMsg}`)
     } else if (res.skipped?.length) {
       showToast(`未能重试：${res.skipped[0].reason}`)
     } else {
@@ -246,7 +252,11 @@ async function handleUploadEntries(payload: {
     const res = await api.uploadFiles(payload.entries, payload.targetFolder, (pct) => {
       uploadPct.value = pct
     })
-    showToast(`已上传 ${res.accepted} 份文档`)
+    showToast(
+      res.warning
+        ? `已上传 ${res.accepted} 份文档（提示：${res.warning}）`
+        : `已上传 ${res.accepted} 份文档`,
+    )
     await Promise.all([loadTree(), loadOverview()])
     setTimeout(() => {
       loadTree()
@@ -429,8 +439,12 @@ async function handleRenderReaderPages() {
 async function handleRunDocVlm(doc: DocumentItem) {
   busyAction.value = true
   try {
-    await api.runDocVlm(doc.id)
-    showToast(`已启动《${doc.file_name}》图示识别`)
+    const res = await api.runDocVlm(doc.id)
+    showToast(
+      res.warning
+        ? `已提交《${doc.file_name}》图示识别（${res.warning}）`
+        : `已启动《${doc.file_name}》图示识别`,
+    )
     await loadOverview()
   } catch (e: any) {
     showToast(`启动失败：${e.message}`)

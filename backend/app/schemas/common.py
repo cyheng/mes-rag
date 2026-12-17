@@ -20,6 +20,22 @@ class FeishuWorkerStatusDTO(BaseModel):
     detail: str = ""
 
 
+class ArqQueueStatusDTO(BaseModel):
+    queue_name: str
+    status: str
+    alive: bool
+    queued_jobs: int = 0
+    detail: str = ""
+
+
+class ArqWorkersStatusDTO(BaseModel):
+    dispatch_mode: str
+    overall: str
+    redis_ok: bool | None = None
+    parse_queue: ArqQueueStatusDTO
+    ai_queue: ArqQueueStatusDTO
+
+
 class HealthResponse(BaseModel):
     status: str
     deployment_mode: str
@@ -31,3 +47,4 @@ class HealthResponse(BaseModel):
     reject_threshold: float
     vue_frontend_built: bool
     feishu: FeishuWorkerStatusDTO
+    workers: ArqWorkersStatusDTO

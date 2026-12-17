@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from pathlib import Path
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Response
 
 from app.core.config import AppSettings, get_settings
 from app.core.db import run_db
+from app.core.logging import get_logger
 from app.ingestion.pipeline import IngestionPipeline
 from app.ingestion.preview import (
     DocumentNotFoundError,
@@ -22,13 +24,32 @@ from app.ingestion.preview import (
 from app.ingestion.runner import run_document_ingest_job
 from app.ingestion.vlm_pipeline import backfill_document_vlm
 from app.llm_gateway.model_gateway import ModelGateway
+from app.workers.dispatcher import DispatchResult
 from app.workers.progress import emit_job_progress
+
+logger = get_logger(__name__)
 
 _gateway: ModelGateway | None = None
 
-# Serialize background uploaded-file parsing in-process to protect 8GB GPU VRAM
+# Only serializes local single-process development fallback; never rely on this
+# across multiple uvicorn workers, gunicorn workers, or container replicas.
 _upload_parse_lock = asyncio.Lock()
 _shared_parser = None
+
+
+def apply_dispatch_headers(response: Response, result: DispatchResult) -> None:
+    """Expose dispatch mode/degradation to clients via ASCII-only response headers."""
+    response.headers["X-Dispatch-Mode"] = result.dispatch_mode
+    if result.degraded:
+        response.headers["X-Dispatch-Degraded"] = "true"
+    if result.warning_code:
+        response.headers["X-Dispatch-Warning"] = result.warning_code
+
+
+def _refuse_in_process_when_always(settings: AppSettings, caller: str) -> None:
+    if settings.arq_dispatch_mode == "always":
+        logger.error("In-process fallback forbidden in %s when ARQ_DISPATCH_MODE=always", caller)
+        raise RuntimeError("In-process fallback is forbidden when ARQ_DISPATCH_MODE=always")
 
 
 def get_app_settings() -> AppSettings:
@@ -109,6 +130,13 @@ async def process_uploaded_batch(
     """In-process fallback batch runner sharing the exact same job runner as ARQ parse_worker."""
     global _shared_parser
     settings = get_settings()
+    _refuse_in_process_when_always(settings, "process_uploaded_batch")
+    logger.warning(
+        "Running %d job(s) in-process (pid=%d, arq_dispatch_mode=%s)",
+        len(saved_items),
+        os.getpid(),
+        settings.arq_dispatch_mode,
+    )
     async with _upload_parse_lock:
         if _shared_parser is None:
             from app.ingestion.docling_parser import LocalDoclingParser
@@ -142,6 +170,13 @@ async def process_uploaded_batch(
 
 async def run_lightweight_vlm_backfill(doc_id: str, fp: Path, job_id: str, budget_limit: int) -> None:
     settings = get_settings()
+    _refuse_in_process_when_always(settings, "run_lightweight_vlm_backfill")
+    logger.warning(
+        "Running %d job(s) in-process (pid=%d, arq_dispatch_mode=%s)",
+        1,
+        os.getpid(),
+        settings.arq_dispatch_mode,
+    )
     try:
         await emit_job_progress(job_id, "running", "vlm_backfill", 30, {"file_name": fp.name, "doc_id": doc_id}, settings=settings)
         res = await backfill_document_vlm(doc_id, fp, settings=settings, gateway=get_gateway(), budget_limit=budget_limit)

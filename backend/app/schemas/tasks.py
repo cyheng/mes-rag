@@ -29,6 +29,8 @@ class TaskRetryResponse(BaseModel):
     job_id: str
     file_name: str
     dispatch_mode: str
+    degraded: bool = False
+    warning: str | None = None
 
 
 class TaskSkippedItemDTO(BaseModel):
@@ -42,3 +44,6 @@ class TaskRetryAllResponse(BaseModel):
     retried: int
     skipped: list[TaskSkippedItemDTO] = Field(default_factory=list)
     job_ids: list[str] = Field(default_factory=list)
+    dispatch_mode: str = "none"
+    degraded: bool = False
+    warning: str | None = None
